@@ -9,7 +9,7 @@ Banana UI is a declarative contributor to the existing `/ui/bridge`; `/ui/render
 | Plugin | Mount | Responsibility |
 | --- | --- | --- |
 | context | `/agent/context` | Session log, history, compaction and memory references |
-| model | `/agent/model` | Provider registry, typed completion and streaming |
+| model | `/agent/model` | Provider registry, OpenAI-compatible/OpenAI Responses/Anthropic/Gemini adapters, typed completion, chat run/stream, model discovery and optional persistent outbound egress redaction |
 | ui | `/agent/ui` | Provider-neutral UI automation adapter and semantic snapshots |
 | tools | `/agent/tools` | Tool schema registry, execution pipeline, permissions and audit |
 | runtime | `/agent/runtime` | Thin per-turn orchestration and event dispatch |
@@ -28,7 +28,10 @@ Dependency flow:
 
 - Six Clevis manifests and generated RPC v1 bindings under `plugins/agent/*`.
 - Shared serializable contracts in `crates/agent-contracts`.
-- Mock context/model/runtime, closed UI tool registry and memory UI adapter.
+- Deterministic mock context/runtime, closed UI tool registry and memory UI adapter.
+- Real model provider layer in `crates/agent-model`: OpenAI-compatible Chat Completions, OpenAI Responses, Anthropic Messages and Google Gemini adapters, config/env API keys, blocking run/stream, retry/timeout/cancellation, structured output and tool calls.
+- Bounded model discovery (`/agent/model discover`) with OpenAI/Anthropic/Gemini/Responses model-list probing, pagination, offline capability catalog, unified capability metadata, manual overrides and secret redaction; provider routes can load without a selected model and discover first.
+- Optional pre-send egress gateway in `agent-model` shared by all four protocols and retry/stream paths: deterministic rule-based redaction (built-ins, external literal terms, custom regex rules, allowlist, replacement format and explicit case/normalization options), stable HMAC placeholders with policy fingerprint diagnostics, and a persistent hash registry over Clevis `/common/storage` (optional manifest import, path `/agent/model`). Disabled by default; enabled without storage fails explicitly instead of using temporary mappings.
 - Banana state machine and cubic flight tween in `crates/banana-core`.
 - Banana UI contributor that pushes position/state updates through `/ui/bridge`.
 - Project Skill: `.minimax/skills/clevis-plugin-rules/SKILL.md`.
@@ -41,6 +44,12 @@ Prerequisites: Rust 1.100.1 and an existing Clevis CLI. Clevis dependencies are 
 cargo fmt --check
 cargo check --workspace
 cargo test --workspace
+```
+
+Real-host egress/storage verification (loads `/system/nexusdb`, `/common/storage` and `agent-model`; requires Clevis release binaries at `CLEVIS_REPO`, default `/home/wpp/nexus/clevis`):
+
+```bash
+./scripts/verify-model-egress.sh
 ```
 
 Regenerate and validate all plugin contracts:
@@ -66,6 +75,7 @@ Install each `plugin.clevis` plus matching `.so` under `<plugin_dir>/agent/<name
 clevis grant agent-tools /agent/ui --socket <authenticated-control.sock>
 clevis grant agent-runtime /agent/context --socket <authenticated-control.sock>
 clevis grant agent-runtime /agent/model --socket <authenticated-control.sock>
+clevis grant agent-model /common/storage --socket <authenticated-control.sock> # required only when egress is enabled
 clevis grant agent-runtime /agent/tools --socket <authenticated-control.sock>
 clevis grant agent-runtime /agent/banana --socket <authenticated-control.sock>
 clevis grant agent-banana /ui/bridge --socket <authenticated-control.sock>
@@ -87,6 +97,7 @@ The model returns typed data, not code. Plans may only contain `list/click/type/
 ## Documentation
 
 - [Architecture](docs/architecture.md)
+- [Model providers](docs/model-providers.md)
 - [Architecture options and research](docs/architecture-options.md)
 - [Agent loop](docs/agent-loop.md)
 - [UI automation safety](docs/ui-automation-safety.md)
@@ -95,4 +106,4 @@ The model returns typed data, not code. Plans may only contain `list/click/type/
 
 ## Status
 
-First prototype: mock provider and memory UI adapter only. No real LLM key is required or stored. Real providers, durable compaction, additional UI adapters and cross-process isolation are follow-up work.
+`/agent/model` ships a real provider layer alongside the deterministic `MockProvider`. Empty plugin config still defaults to the mock provider; real providers are configured with JSON (`api_key_env` or `api_key`, never hardcoded) and support OpenAI-compatible Chat Completions, OpenAI Responses, Anthropic Messages and Google Gemini over blocking HTTP with SSE streaming, retry/timeout/cancellation, usage/error mapping, structured output and tool calls. `/agent/model discover` performs bounded model-list probing (no inference calls), merges list fields with an offline capability catalog, supports manual capability overrides, marks unknown capabilities explicitly, and redacts API keys and sensitive headers from errors and responses. The optional egress gateway redacts outbound JSON request bodies before HTTP send, derives deterministic placeholders scoped by policy fingerprint and session, and persists only salted digests/placeholder metadata through `/common/storage` at path `/agent/model`; it does not rehydrate placeholders or rewrite local history. No API key is stored in the repository. Multimodal inputs, durable compaction, additional UI adapters and cross-process isolation remain follow-up work.

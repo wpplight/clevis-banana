@@ -24,7 +24,7 @@ description: Apply Clevis native-plugin, /agent namespace, UI bridge and verific
 ## Plugin boundaries
 
 - `/agent/context`: canonical session history and compaction; no provider SDK.
-- `/agent/model`: provider registry and stream contract; no UI or tool policy.
+- `/agent/model`: provider registry and stream contract with OpenAI-compatible Chat Completions, OpenAI Responses, Anthropic Messages and Google Gemini adapters, bounded model discovery/capability metadata, optional pre-send egress gateway with persistent `/common/storage` hash registry, plus deterministic `MockProvider`; no UI or tool policy.
 - `/agent/ui`: automation adapter only; no agent orchestration.
 - `/agent/tools`: schema registry, permissions, confirmation and audit; delegates UI operations to `/agent/ui`.
 - `/agent/runtime`: thin per-turn orchestration; imports context/model/tools/banana and must not duplicate their domain logic.
@@ -53,7 +53,9 @@ done
 cargo fmt --check
 cargo check --workspace
 cargo test --workspace
+cargo test -p agent-model -p clevis-agent-model
 ./scripts/verify.sh
+./scripts/verify-model-egress.sh
 ```
 
 - Regenerate RPC after manifest changes and commit generated files.
@@ -66,4 +68,8 @@ cargo test --workspace
 - Flight uses time-based cubic easing and logical coordinates from `banana-core`.
 - LLM output is a typed `Plan`; allowed actions are `list/click/type/scroll/drag/screenshot` only.
 - Default target prefixes: `banana.` and `demo.`. Typing and risky click IDs require confirmation. No arbitrary shell action exists.
-- Keep `MockProvider` deterministic. Real providers implement `LlmProvider` and return the same typed response.
+- Keep `MockProvider` deterministic; empty model plugin config defaults to it. Real providers implement `ChatProvider` (`complete`/`stream` over `ChatRequest`/`ChatResponse`/`StreamEvent`) and are wrapped by `ProviderLlmAdapter` to return the same typed `ModelResponse`/`Plan`.
+- Model API keys come only from plugin config `api_key_env`/`api_key` (or provider auth headers); never hardcode or log them. Provider docs: `docs/model-providers.md`; protocol tests use local mock HTTP fixtures with no real keys. `/agent/model` RPC methods: `complete`, `tokens`, `run`, `stream_chat`, `providers`, `discover`.
+- Model routes may load without `model` so `discover` can list models/capabilities first; `complete`/`run` fail with `invalid_config` until a model is configured or passed. `discover` only calls model-list GET endpoints (never inference), uses bounded auto-probe/pagination, applies manual overrides over list fields over offline catalog over `unknown`, and must never return or leak keys or sensitive headers.
+- Egress redaction has exactly one pre-send entry (`EgressGateway` in `HttpProvider`, before retry/HTTP for all four protocols and stream/complete). It is disabled by default; when enabled it redacts only outbound JSON body string values, never rewrites local history, does not rehydrate placeholders, and derives deterministic HMAC placeholders from salt + policy fingerprint (rules/literal terms/allowlist/format/matching/builtin version) + session scope hash + kind + value. Repeated calls, retries, reloads, host restarts and processes must produce byte-identical requests; appending messages must preserve old serialized prefix bytes; existing placeholders are protected from re-redaction; policy changes explicitly change fingerprint/prefix and retain old mappings.
+- `/agent/model` declares `import /common/storage 1 optional` and writes the egress registry only under `/agent/model` keys `egress/v1/policy/...`, `egress/v1/map/...`, `egress/v1/claim/...`; grant `clevis grant agent-model /common/storage` only when egress is enabled. Storage metadata stores only salted fingerprints, placeholders, kind/policy/scope metadata and salt (never plaintext or headers). Registry init is lazy for host startup; enabled + storage unavailable must fail explicitly (`egress_failed` / `EGRESS_FAILED`), never fall back to random/temporary mappings. No eviction/TTL; collisions detected via secondary digest and placeholder claims; old policy namespaces are retained.

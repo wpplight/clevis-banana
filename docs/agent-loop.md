@@ -8,7 +8,9 @@ context.history + tools.list -> model.complete -> runtime events -> tools.execut
 
 ## Provider boundary
 
-`LlmProvider::complete(&ModelRequest)` and `LlmProvider::stream(&ModelRequest)` are the only model-facing traits. A production provider can call any LLM, but it must return the typed `ModelResponse`/`Plan`; free-form shell strings are not representable.
+`/agent/runtime` still sees only `LlmProvider::complete(&ModelRequest)` / `LlmProvider::stream(&ModelRequest)` and the typed `ModelResponse` / `Plan`; free-form shell strings are not representable. Inside `agent-model`, real providers implement the provider-neutral `ChatProvider` (`complete` / `stream` over `ChatRequest` / `ChatResponse` / `StreamEvent`) and are wrapped by `ProviderLlmAdapter` for the typed plan contract.
+
+The plugin config selects provider routes (`kind`, `base_url`, `api_key_env`/`api_key`, `model`, `headers`, timeouts, retry, defaults, compat, `extra_body`, `model_capabilities`, `egress`). Empty config defaults to the deterministic `MockProvider`. The four implemented wire protocols are OpenAI-compatible Chat Completions, OpenAI Responses, Anthropic Messages and Google Gemini; keys are read from environment variables or config and never hardcoded. Streaming, timeout, retry, cancellation, usage and error mapping live in `/agent/model`; model discovery (`discover`) probes model-list endpoints without inference calls, merges list/catalog/override capabilities, and lets a route load without a selected model so selection can happen first. When `egress.enabled` is true, the single pre-send `EgressGateway` redacts outbound JSON request body strings for all four protocols and retries using deterministic policy/session-scoped placeholders backed by a `/common/storage` registry at `/agent/model`; local history is not rewritten and placeholders are not rehydrated. See [Model providers](model-providers.md).
 
 `MockProvider` deterministically maps goals containing `click`, `type`, `scroll` to fixed plans and otherwise returns `list`.
 

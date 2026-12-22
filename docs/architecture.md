@@ -16,7 +16,7 @@ Arrows are Clevis manifest imports/RPC calls, not direct links to another plugin
 | Plugin | Owns | Does not own |
 | --- | --- | --- |
 | context | Session log, history, compaction, memory references | Model SDKs, UI |
-| model | Provider registry, complete/stream, retry policy | Tools, rendering |
+| model | Provider registry, OpenAI-compatible/OpenAI Responses/Anthropic/Gemini adapters, complete/stream/run, model discovery/capability metadata, optional pre-send egress gateway with `/common/storage` hash registry, retry/timeout/cancellation | Tools, rendering |
 | ui | Semantic snapshots and automation adapter | Tool permissions, agent loop |
 | tools | Tool schemas, execution pipeline, allowlist, confirmation, audit | Provider calls, rendering |
 | runtime | Per-turn orchestration, cancellation, event dispatch | Domain implementations |
@@ -25,7 +25,7 @@ Arrows are Clevis manifest imports/RPC calls, not direct links to another plugin
 ## Crate layering
 
 - `agent-contracts`: shared serializable types only.
-- `agent-context`, `agent-model`, `agent-ui`, `agent-tools`, `banana-core`, `agent-runtime`: pure Rust cores.
+- `agent-context`, `agent-model`, `agent-ui`, `agent-tools`, `banana-core`, `agent-runtime`: pure Rust cores. `agent-model` owns provider configuration, blocking HTTP/SSE transport, wire adapters, deterministic egress policy/placeholder derivation and the `EgressStore` abstraction without importing Clevis or GPUI; only the `/agent/model` plugin adapter maps `EgressStore` to `/common/storage`.
 - `plugins/agent/*`: cdylib adapters that translate RPC bytes to core types.
 - No workspace crate links GPUI. Rendering stays in Clevis `/ui/render/r-gpui`.
 

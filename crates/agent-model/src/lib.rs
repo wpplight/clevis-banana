@@ -1,7 +1,72 @@
-use agent_contracts::{AgentAction, ModelRequest, ModelResponse, Plan};
+//! Provider-neutral model layer for `/agent/model`.
+//!
+//! This crate owns provider configuration, API-key resolution, the four wire
+//! adapters (OpenAI-compatible Chat Completions, OpenAI Responses, Anthropic
+//! Messages and Google Gemini), blocking run/stream transport,
+//! retry/timeout/cancellation semantics, structured output, tool-call
+//! adaptation, and bounded model discovery with unified capability metadata.
+//! It does not own UI, tool policy or agent orchestration.
 
+mod anthropic;
+mod capabilities;
+mod catalog;
+mod config;
+mod discovery;
+mod egress;
+mod error;
+mod gemini;
+mod http;
+mod mock;
+mod openai;
+mod openai_responses;
+mod plan;
+mod provider;
+mod registry;
+mod sse;
+mod types;
+mod wire;
+
+pub use capabilities::{
+    CapabilitySource, CapabilityValue, ModelCapabilities, ModelCapabilityOverride,
+    ReasoningCapabilities, ThinkingBudgetRange,
+};
+pub use catalog::offline_catalog_entry;
+pub use config::{
+    AnthropicThinkingMode, CompatConfig, OpenAiMaxTokensField, ProviderConfig, ProviderKind,
+    RetryPolicy, SecretString,
+};
+pub use discovery::{
+    discover_models, DiscoverRequest, DiscoverResponse, DiscoveredModel,
+    DEFAULT_DISCOVERY_MAX_MODELS, DEFAULT_DISCOVERY_MAX_PAGES, DEFAULT_DISCOVERY_TIMEOUT_MS,
+};
+pub use egress::{
+    sha256_hex, EgressConfig, EgressCustomRule, EgressDiagnostics, EgressGateway,
+    EgressMatchingConfig, EgressNormalization, EgressPolicyInfo, EgressStore, MemoryEgressStore,
+    DEFAULT_EGRESS_REPLACEMENT_FORMAT, DEFAULT_EGRESS_SALT, DEFAULT_EGRESS_SESSION_SCOPE,
+    EGRESS_ALGORITHM, EGRESS_BUILTIN_RULES_VERSION, EGRESS_MATCHING_VERSION,
+    EGRESS_NORMALIZATION_VERSION, EGRESS_STORAGE_KEY_PREFIX, EGRESS_STORAGE_PATH,
+};
+pub use error::{
+    classify_status, classify_text, is_content_refusal, is_context_overflow, is_quota_error,
+    ProviderError, ProviderErrorCode,
+};
+pub use mock::MockProvider;
+pub use plan::{plan_response_schema, ProviderLlmAdapter, PLAN_SYSTEM_PROMPT};
+pub use provider::{build_provider, build_provider_with_store, ChatProvider, HttpProvider};
+pub use registry::{ProviderListResponse, ProviderRegistry, ProviderSummary};
+pub use sse::{SseEvent, SseParser};
+pub use types::{
+    CancelToken, ChatMessage, ChatRequest, ChatResponse, ContentBlock, FinishReason,
+    GenerationOptions, ReasoningOptions, ResolvedGeneration, ResponseFormat, Role, StreamEvent,
+    TokenUsage, ToolCall, ToolChoice, ToolDefinition,
+};
+
+use agent_contracts::{ModelRequest, ModelResponse};
+
+/// Typed plan-completion seam consumed by `/agent/runtime`.
 pub trait LlmProvider {
     fn complete(&self, request: &ModelRequest) -> Result<ModelResponse, ProviderError>;
+
     fn stream(&self, request: &ModelRequest) -> Result<Vec<String>, ProviderError> {
         let response = self.complete(request)?;
         Ok(serde_json::to_string(&response)
@@ -10,70 +75,5 @@ pub trait LlmProvider {
             .chunks(32)
             .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
             .collect())
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct ProviderError(pub String);
-
-#[derive(Clone, Debug, Default)]
-pub struct MockProvider;
-
-impl MockProvider {
-    fn heuristic(goal: &str) -> Plan {
-        let goal = goal.to_ascii_lowercase();
-        if goal.contains("type") {
-            Plan {
-                actions: vec![AgentAction::type_text("banana.input", "hello from Banana")],
-            }
-        } else if goal.contains("click") || goal.contains("fly") {
-            Plan {
-                actions: vec![AgentAction::click("banana.button")],
-            }
-        } else if goal.contains("scroll") {
-            Plan {
-                actions: vec![agent_contracts::AgentAction {
-                    kind: agent_contracts::ActionKind::Scroll,
-                    target: Some("banana.viewport".into()),
-                    text: None,
-                    delta: Some(agent_contracts::Rect::new(0.0, -120.0, 0.0, 0.0)),
-                    to: None,
-                }],
-            }
-        } else {
-            Plan {
-                actions: vec![AgentAction::list()],
-            }
-        }
-    }
-}
-
-impl LlmProvider for MockProvider {
-    fn complete(&self, request: &ModelRequest) -> Result<ModelResponse, ProviderError> {
-        Ok(ModelResponse {
-            plan: Self::heuristic(&request.goal),
-            rationale: Some("deterministic mock model".into()),
-        })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mock_model_uses_goal_and_history_boundary() {
-        let request = ModelRequest {
-            goal: "click banana".into(),
-            history: Vec::new(),
-            elements: Vec::new(),
-            tools: Vec::new(),
-        };
-        let response = MockProvider.complete(&request).unwrap();
-        assert_eq!(
-            response.plan.actions,
-            vec![AgentAction::click("banana.button")]
-        );
     }
 }

@@ -1,5 +1,5 @@
 plugin agent-model 0.1.0
-description Agent model plugin exposing a provider abstraction with mock completion and streaming responses
+description Agent model plugin exposing a provider registry with OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, Google Gemini and deterministic mock adapters, plus an optional persistent outbound egress gateway
 mount /agent/model
 state 1
 concurrency 1
@@ -7,8 +7,50 @@ backend native
 build cargo
 artifact libclevis_agent_model.so
 
+struct StoragePutRequest {
+  path: string
+  key: string
+  payload: bytes
+}
+
+struct StorageGetRequest {
+  path: string
+  key: string
+}
+
+struct StorageGetResponse {
+  found: bool
+  payload: bytes
+}
+
+struct StorageDeleteRequest {
+  path: string
+  key: string
+}
+
+struct StorageListRequest {
+  path: string
+  prefix: string
+}
+
+struct StorageListResponse {
+  keys: list<string>
+}
+
+import /common/storage 1 optional {
+  description Shared path-mapped storage service used by the optional persistent egress registry
+  rpc put(StoragePutRequest) -> bool
+  rpc get(StorageGetRequest) -> StorageGetResponse
+  rpc delete(StorageDeleteRequest) -> bool
+  rpc list(StorageListRequest) -> StorageListResponse
+}
+
 provide /agent/model 1 {
-  description Model provider service for typed plan completion and chunked streaming responses
+  description Model provider service for typed plan completion, typed chat run/stream, provider diagnostics, bounded model discovery and optional outbound egress redaction
   rpc complete(bytes) -> bytes
   stream tokens(bytes) -> stream bytes
+  rpc run(bytes) -> bytes
+  stream stream_chat(bytes) -> stream bytes
+  rpc providers(bytes) -> bytes
+  rpc discover(bytes) -> bytes
 }
