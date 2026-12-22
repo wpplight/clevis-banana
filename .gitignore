@@ -1,0 +1,5 @@
+/target
+/dist
+/.clevis
+*.log
+.DS_Store

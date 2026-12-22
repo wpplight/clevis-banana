@@ -1,0 +1,23 @@
+plugin agent-banana 0.1.0
+description Banana agent plugin owning the mascot state machine, flight animation, UI surface and page-operation events
+mount /agent/banana
+state 1
+concurrency 1
+backend native
+build cargo
+artifact libclevis_agent_banana.so
+
+import /ui/bridge 1 optional {
+  description Optional UI bridge used to publish the Banana status surface and remove it on deactivation
+  rpc publish(bytes) -> bytes
+  rpc remove(bytes) -> bytes
+}
+
+provide /agent/banana 1 {
+  description Banana service for status, runtime events, directed flight, cancellation and UI callbacks
+  rpc status(bytes) -> bytes
+  rpc event(bytes) -> bytes
+  rpc fly_to(bytes) -> bytes
+  rpc cancel(bytes) -> bytes
+  rpc ui_action(bytes) -> bytes
+}

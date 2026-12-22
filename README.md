@@ -1,0 +1,98 @@
+# clevis-banana
+
+Banana is the first product in the Clevis Agent series. This repository is a **Clevis plugin repository** composed of six `/agent/**` plugins; it is not a standalone application or a new renderer.
+
+Banana UI is a declarative contributor to the existing `/ui/bridge`; `/ui/render/r-gpui` remains the only renderer. Agent orchestration, model and tool plugins do not depend on GPUI.
+
+## Plugins
+
+| Plugin | Mount | Responsibility |
+| --- | --- | --- |
+| context | `/agent/context` | Session log, history, compaction and memory references |
+| model | `/agent/model` | Provider registry, typed completion and streaming |
+| ui | `/agent/ui` | Provider-neutral UI automation adapter and semantic snapshots |
+| tools | `/agent/tools` | Tool schema registry, execution pipeline, permissions and audit |
+| runtime | `/agent/runtime` | Thin per-turn orchestration and event dispatch |
+| banana | `/agent/banana` | Mascot state, tween, declarative surface and UI actions |
+
+Dependency flow:
+
+```text
+/agent/ui -> /agent/tools -> /agent/runtime -> /agent/banana
+/agent/context --------------> /agent/runtime
+/agent/model ----------------> /agent/runtime
+/agent/banana -> /ui/bridge -> /ui/render/r-gpui
+```
+
+## What is included
+
+- Six Clevis manifests and generated RPC v1 bindings under `plugins/agent/*`.
+- Shared serializable contracts in `crates/agent-contracts`.
+- Mock context/model/runtime, closed UI tool registry and memory UI adapter.
+- Banana state machine and cubic flight tween in `crates/banana-core`.
+- Banana UI contributor that pushes position/state updates through `/ui/bridge`.
+- Project Skill: `.minimax/skills/clevis-plugin-rules/SKILL.md`.
+
+## Quick start
+
+Prerequisites: Rust 1.100.1 and an existing Clevis CLI built from the pinned upstream commit.
+
+```bash
+cargo fmt --check
+cargo check --workspace
+cargo test --workspace
+```
+
+Regenerate and validate all plugin contracts:
+
+```bash
+for p in context model ui tools banana runtime; do
+  clevis rpc generate "plugins/agent/$p"
+  clevis rpc check "plugins/agent/$p"
+done
+```
+
+Build all native plugins:
+
+```bash
+cargo build --workspace
+```
+
+## Running in Clevis
+
+Install each `plugin.clevis` plus matching `.so` under `<plugin_dir>/agent/<name>/`. Grant the declared imports, for example:
+
+```bash
+clevis grant agent-tools /agent/ui --socket <authenticated-control.sock>
+clevis grant agent-runtime /agent/context --socket <authenticated-control.sock>
+clevis grant agent-runtime /agent/model --socket <authenticated-control.sock>
+clevis grant agent-runtime /agent/tools --socket <authenticated-control.sock>
+clevis grant agent-runtime /agent/banana --socket <authenticated-control.sock>
+clevis grant agent-banana /ui/bridge --socket <authenticated-control.sock>
+```
+
+Reload the plugins, then run:
+
+```bash
+clevis call /agent/runtime run --socket <authenticated-control.sock> \
+  --payload '{"session_id":"demo","goal":"click banana.button","confirmed":false}'
+```
+
+The Banana surface appears in the existing GPUI renderer. Banana's worker thread advances the tween and publishes updated position/state through the bridge; it does not create a window or renderer.
+
+## Safety model
+
+The model returns typed data, not code. Plans may only contain `list/click/type/scroll/drag/screenshot`. Targets must exist and match the allowlist. Typing and risky click IDs require confirmation. There is no shell tool or arbitrary script evaluation. Native Clevis plugins remain trusted in-process code; this policy is an application boundary, not a sandbox.
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [Architecture options and research](docs/architecture-options.md)
+- [Agent loop](docs/agent-loop.md)
+- [UI automation safety](docs/ui-automation-safety.md)
+- [Animation and state machine](docs/animation-state-machine.md)
+- [Clevis integration](docs/clevis-integration.md)
+
+## Status
+
+First prototype: mock provider and memory UI adapter only. No real LLM key is required or stored. Real providers, durable compaction, additional UI adapters and cross-process isolation are follow-up work.

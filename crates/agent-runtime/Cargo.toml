@@ -1,0 +1,14 @@
+[package]
+name = "agent-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agent-contracts.workspace = true
+agent-context.workspace = true
+agent-model.workspace = true
+agent-tools.workspace = true
+banana-core.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

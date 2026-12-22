@@ -1,0 +1,18 @@
+plugin agent-ui 0.1.0
+description Agent UI plugin providing provider-neutral automation adapters, semantic element snapshots and screenshot operations
+mount /agent/ui
+state 1
+concurrency 1
+backend native
+build cargo
+artifact libclevis_agent_ui.so
+
+provide /agent/ui 1 {
+  description UI automation service for snapshots and allowlisted click, type, scroll, drag and screenshot operations
+  rpc snapshot(bytes) -> bytes
+  rpc click(bytes) -> bytes
+  rpc type_text(bytes) -> bytes
+  rpc scroll(bytes) -> bytes
+  rpc drag(bytes) -> bytes
+  rpc screenshot(bytes) -> bytes
+}

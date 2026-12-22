@@ -1,0 +1,15 @@
+[package]
+name = "clevis-agent-context"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+agent-contracts.workspace = true
+agent-context.workspace = true
+clevis-plugin-sdk.workspace = true
+clevis-rpc.workspace = true
+serde_json.workspace = true
