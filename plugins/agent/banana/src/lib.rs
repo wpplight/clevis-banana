@@ -476,6 +476,7 @@ fn build_contribution(machine: &BananaMachine, last_error: Option<&str>) -> UiCo
         surface_id: SURFACE_ID.into(),
         title: Some("Banana Agent".into()),
         window: "settings".into(),
+        category: None,
         slot: UiSlot::Center,
         order: 10,
         root: UiNode::Panel {
