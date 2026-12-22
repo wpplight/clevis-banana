@@ -9,7 +9,7 @@
 - Default adapter is `r-gpui` (config empty or `{"adapter":"r-gpui"}`). `{"adapter":"memory"}` selects `MemoryUiAdapter::demo()` for tests/fallback. `screenshot_dir` optionally overrides the temporary PNG directory.
 - No workspace crate imports GPUI or `clevis-ui-gpui` types.
 
-## Existing Clevis b17a818 capabilities
+## Existing Clevis 898ec5e capabilities
 
 `/ui/render/r-gpui` declares five RPCs: `screenshot(bytes) -> bytes`, `info(bytes) -> bytes`, `activate(bytes) -> bytes`, `elements(bytes) -> bytes`, `click(bytes) -> bytes`. `/ui/bridge` provides `publish/check/remove/sync/action` and routes UI action callbacks to `/ui/<owner>`.
 

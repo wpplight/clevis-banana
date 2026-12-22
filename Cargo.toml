@@ -32,9 +32,9 @@ agent-tools = { path = "crates/agent-tools" }
 agent-ui = { path = "crates/agent-ui" }
 banana-core = { path = "crates/banana-core" }
 # Clevis baseline with plugin bundle and settings-page shell support.
-clevis-plugin-sdk = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "b17a81844395ed7f1570961c0e8c5ad0b690df0e" }
-clevis-rpc = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "b17a81844395ed7f1570961c0e8c5ad0b690df0e" }
-clevis-ui = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "b17a81844395ed7f1570961c0e8c5ad0b690df0e" }
+clevis-plugin-sdk = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "898ec5e21a6a597823301d363df19fce586c5ce6" }
+clevis-rpc = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "898ec5e21a6a597823301d363df19fce586c5ce6" }
+clevis-ui = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "898ec5e21a6a597823301d363df19fce586c5ce6" }
 
 [profile.release]
 lto = "fat"

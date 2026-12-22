@@ -81,7 +81,7 @@ dependencies = [
 [[package]]
 name = "clevis-abi"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=b17a81844395ed7f1570961c0e8c5ad0b690df0e#b17a81844395ed7f1570961c0e8c5ad0b690df0e"
+source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=898ec5e21a6a597823301d363df19fce586c5ce6#898ec5e21a6a597823301d363df19fce586c5ce6"
 
 [[package]]
 name = "clevis-agent-banana"
@@ -159,7 +159,7 @@ dependencies = [
 [[package]]
 name = "clevis-manifest"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=b17a81844395ed7f1570961c0e8c5ad0b690df0e#b17a81844395ed7f1570961c0e8c5ad0b690df0e"
+source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=898ec5e21a6a597823301d363df19fce586c5ce6#898ec5e21a6a597823301d363df19fce586c5ce6"
 dependencies = [
  "thiserror 1.0.69",
 ]
@@ -167,7 +167,7 @@ dependencies = [
 [[package]]
 name = "clevis-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=b17a81844395ed7f1570961c0e8c5ad0b690df0e#b17a81844395ed7f1570961c0e8c5ad0b690df0e"
+source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=898ec5e21a6a597823301d363df19fce586c5ce6#898ec5e21a6a597823301d363df19fce586c5ce6"
 dependencies = [
  "bincode",
  "clevis-abi",
@@ -177,7 +177,7 @@ dependencies = [
 [[package]]
 name = "clevis-rpc"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=b17a81844395ed7f1570961c0e8c5ad0b690df0e#b17a81844395ed7f1570961c0e8c5ad0b690df0e"
+source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=898ec5e21a6a597823301d363df19fce586c5ce6#898ec5e21a6a597823301d363df19fce586c5ce6"
 dependencies = [
  "bincode",
  "clevis-manifest",
@@ -188,7 +188,7 @@ dependencies = [
 [[package]]
 name = "clevis-ui"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=b17a81844395ed7f1570961c0e8c5ad0b690df0e#b17a81844395ed7f1570961c0e8c5ad0b690df0e"
+source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=898ec5e21a6a597823301d363df19fce586c5ce6#898ec5e21a6a597823301d363df19fce586c5ce6"
 dependencies = [
  "serde",
  "serde_json",

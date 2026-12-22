@@ -3,7 +3,7 @@
 - Status: implemented
 - Scope: `crates/agent-context`, `plugins/agent/context`, `crates/agent-contracts/src/context.rs`
 - Storage backend: Clevis `/common/storage` (declared import `/common/storage 1`), with one-time host-state migration only.
-- Clevis dependency: remains pinned to `e6ed9b8e1b92614d8f170f479a58efd96d02fe3f`; this revision already includes `/common/storage` with the same interface as public `b17a818`, so no dependency upgrade is required.
+- Clevis dependency: pinned to `898ec5e21a6a597823301d363df19fce586c5ce6` (`main`), which includes `/common/storage` with the same interface.
 
 ## RPC surface
 

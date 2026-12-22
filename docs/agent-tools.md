@@ -170,7 +170,7 @@ with `discover`, `describe` and `invoke` RPCs and implements the trait over
 `HostContext::invoke`. When no provider exists, the host error is mapped to
 `GATEWAY_UNAVAILABLE` with an explanatory message (never fake success).
 
-Current Clevis `b17a818` constraints:
+Current Clevis `898ec5e` constraints:
 
 - There is no SDK/HostApi interface listing or description API.
 - Ordinary plugins can only call interfaces declared in their manifest imports

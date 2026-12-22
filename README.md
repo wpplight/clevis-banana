@@ -41,7 +41,7 @@ Dependency flow:
 
 ## Quick start
 
-Prerequisites: Rust 1.100.1 and an existing Clevis CLI. Clevis dependencies are pinned to public commit `b17a81844395ed7f1570961c0e8c5ad0b690df0e` (`main`), which includes `clevis-ui` and the settings-page shell.
+Prerequisites: Rust 1.100.1 and an existing Clevis CLI. Clevis dependencies are pinned to public commit `898ec5e21a6a597823301d363df19fce586c5ce6` (`main`), which includes `clevis-ui`, `/common/storage` and the settings-page shell with category sidebar and open/close animation.
 
 ```bash
 cargo fmt --check

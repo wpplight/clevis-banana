@@ -2,9 +2,9 @@
 
 ## Versions and loading
 
-This repository pins Clevis commit `b17a81844395ed7f1570961c0e8c5ad0b690df0e`: ABI v6, HostApi v8, RPC v1, control protocol v1. Six cdylibs are built under `plugins/agent/*`. Manifest mounts are five `/agent/*` services plus Banana at `/ui/agent-banana` (to match `/ui/bridge` callbacks); `/agent/ui` declares an optional import of `/ui/render/r-gpui`, and `/agent/tools` declares an optional import of `/common/clevis-gateway` for banana-preset `clevis.*` tools.
+This repository pins Clevis commit `898ec5e21a6a597823301d363df19fce586c5ce6`: ABI v6, HostApi v8, RPC v1, control protocol v1. Six cdylibs are built under `plugins/agent/*`. Manifest mounts are five `/agent/*` services plus Banana at `/ui/agent-banana` (to match `/ui/bridge` callbacks); `/agent/ui` declares an optional import of `/ui/render/r-gpui`, and `/agent/tools` declares an optional import of `/common/clevis-gateway` for banana-preset `clevis.*` tools.
 
-The pinned commit includes the GPUI shell that puts management panels behind the gear orb (`admin.settings.toggle`) and only mounts `window: settings` surfaces while it is open. No local Cargo override is needed.
+The pinned commit includes the GPUI shell that puts management panels behind the gear orb (`admin.settings.toggle`) and only mounts `window: settings` surfaces while it is open; it also adds the optional settings surface `category` (default `core`), a category sidebar and a shell open/close animation. No local Cargo override is needed.
 
 `/agent/context` imports `/common/storage 1`, so the host must load `/system/nexusdb` and `plugins/common/storage` (providing `/common/storage`) alongside the six plugins.
 
@@ -71,7 +71,7 @@ clevis call /agent/tools audit --socket <authenticated-control.sock> --payload '
 
 ## ClevisGateway interface status
 
-Current Clevis `b17a818` has no interface-discovery HostApi and ordinary plugins cannot call undeclared services. `/agent/tools` therefore declares an optional `/common/clevis-gateway 1` import (`discover/describe/invoke`) and maps a missing provider to explicit `GATEWAY_UNAVAILABLE`. Minimal upstream plan and contract shapes are documented in [agent-tools.md](agent-tools.md). No Clevis files were modified for this task.
+Current Clevis `898ec5e` has no interface-discovery HostApi and ordinary plugins cannot call undeclared services. `/agent/tools` therefore declares an optional `/common/clevis-gateway 1` import (`discover/describe/invoke`) and maps a missing provider to explicit `GATEWAY_UNAVAILABLE`. Minimal upstream plan and contract shapes are documented in [agent-tools.md](agent-tools.md). No Clevis files were modified for this task.
 
 ## Host boundaries
 
