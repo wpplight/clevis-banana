@@ -2,12 +2,43 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0x24ef157b5c8226b9;
+pub const INTERFACE_HASH: u64 = 0x2e69d4fd745fb787;
 pub const PLUGIN_ID: &str = "agent-ui";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const PLUGIN_DESCRIPTION: &str = "Agent UI plugin providing provider-neutral automation adapters, semantic element snapshots and screenshot operations";
 
 pub mod imports {
+    pub mod ui_render_r_gpui {
+        pub const PATH: &str = "/ui/render/r-gpui";
+        pub const VERSION: u32 = 1;
+        pub const OPTIONAL: bool = true;
+        pub const DESCRIPTION: &str = "Optional embedded r-gpui renderer control interface used by the default real UI automation adapter";
+        pub const ELEMENTS: &str = "elements";
+        pub const ELEMENTS_KIND: &str = "rpc";
+        pub const CLICK: &str = "click";
+        pub const CLICK_KIND: &str = "rpc";
+        pub const SCREENSHOT: &str = "screenshot";
+        pub const SCREENSHOT_KIND: &str = "rpc";
+        pub struct Client<'a> { host: &'a clevis_plugin_sdk::HostContext }
+        impl<'a> Client<'a> {
+            pub fn new(host: &'a clevis_plugin_sdk::HostContext) -> Self { Self { host } }
+            pub fn elements(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, ELEMENTS, payload)?;
+                Ok(reply)
+            }
+            pub fn click(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, CLICK, payload)?;
+                Ok(reply)
+            }
+            pub fn screenshot(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, SCREENSHOT, payload)?;
+                Ok(reply)
+            }
+        }
+    }
 }
 
 pub mod provides {

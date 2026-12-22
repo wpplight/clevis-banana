@@ -24,7 +24,7 @@ import /agent/tools 1 {
   rpc execute(bytes) -> bytes
 }
 
-import /agent/banana 1 {
+import /ui/agent-banana 1 {
   description Banana service receiving thinking, flying, acting, idle and failure events
   rpc event(bytes) -> bytes
 }

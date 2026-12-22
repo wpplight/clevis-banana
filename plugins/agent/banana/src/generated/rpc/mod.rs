@@ -2,7 +2,7 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0xf39a174cd4f98526;
+pub const INTERFACE_HASH: u64 = 0x1e9315bf789dadb9;
 pub const PLUGIN_ID: &str = "agent-banana";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const PLUGIN_DESCRIPTION: &str = "Banana agent plugin owning the mascot state machine, flight animation, UI surface and page-operation events";
@@ -35,8 +35,8 @@ pub mod imports {
 }
 
 pub mod provides {
-    pub mod agent_banana {
-        pub const PATH: &str = "/agent/banana";
+    pub mod ui_agent_banana {
+        pub const PATH: &str = "/ui/agent-banana";
         pub const VERSION: u32 = 1;
         pub const DESCRIPTION: &str = "Banana service for status, runtime events, directed flight, cancellation and UI callbacks";
         pub const STATUS: &str = "status";

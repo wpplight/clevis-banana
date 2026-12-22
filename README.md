@@ -1,6 +1,6 @@
 # clevis-banana
 
-Banana is the first product in the Clevis Agent series. This repository is a **Clevis plugin repository** composed of six `/agent/**` plugins; it is not a standalone application or a new renderer.
+Banana is the first product in the Clevis Agent series. This repository is a **Clevis plugin repository** composed of six plugins: five `/agent/**` services plus Banana's UI contributor mounted at `/ui/agent-banana`; it is not a standalone application or a new renderer.
 
 Banana UI is a declarative contributor to the existing `/ui/bridge`; `/ui/render/r-gpui` remains the only renderer. Agent orchestration, model and tool plugins do not depend on GPUI.
 
@@ -11,31 +11,35 @@ Banana UI is a declarative contributor to the existing `/ui/bridge`; `/ui/render
 | context | `/agent/context` | Session log, history, compaction and memory references |
 | model | `/agent/model` | Provider registry, typed completion and streaming |
 | ui | `/agent/ui` | Provider-neutral UI automation adapter and semantic snapshots |
-| tools | `/agent/tools` | Tool schema registry, execution pipeline, permissions and audit |
+| tools | `/agent/tools` | Closed tool registry with preset/session scope, schema validation, allowlist/confirmation, audit and ClevisGateway port |
 | runtime | `/agent/runtime` | Thin per-turn orchestration and event dispatch |
-| banana | `/agent/banana` | Mascot state, tween, declarative surface and UI actions |
+| banana | `/ui/agent-banana` | Mascot state, tween, declarative surface and UI actions (plugin id `agent-banana`) |
 
 Dependency flow:
 
 ```text
-/agent/ui -> /agent/tools -> /agent/runtime -> /agent/banana
+/agent/tools -> /agent/ui -> /ui/render/r-gpui
+/agent/runtime -> /agent/tools
 /agent/context --------------> /agent/runtime
 /agent/model ----------------> /agent/runtime
-/agent/banana -> /ui/bridge -> /ui/render/r-gpui
+/agent/tools . . . . . . . . > /common/clevis-gateway (optional, banana preset only; upstream provider pending)
+/ui/agent-banana -> /ui/bridge -> /ui/render/r-gpui
 ```
 
 ## What is included
 
 - Six Clevis manifests and generated RPC v1 bindings under `plugins/agent/*`.
 - Shared serializable contracts in `crates/agent-contracts`.
-- Mock context/model/runtime, closed UI tool registry and memory UI adapter.
+- Mock context/model/runtime and a real `/agent/tools` pipeline: closed tool catalog, JSON schema validation, `normal`/`banana` preset scope filtering, allowlist/confirmation policy, stable error codes, timeout/cancel checks and bounded persistent audit (`/agent/tools audit`).
+- `/agent/tools` delegates UI operations to `/agent/ui` over its declared import. A banana-only `ClevisGateway` port (`clevis.discover`/`describe`/`invoke`) is declared over the optional `/common/clevis-gateway` import; it returns `GATEWAY_UNAVAILABLE` until upstream provides that controlled gateway.
+- Real `/agent/ui` adapter over the existing `/ui/render/r-gpui` service (elements/click/screenshot) with typed errors and selector resolution; `MemoryUiAdapter` is retained for tests/fallback via plugin config.
 - Banana state machine and cubic flight tween in `crates/banana-core`.
-- Banana UI contributor that pushes position/state updates through `/ui/bridge`.
+- Banana UI contributor that pushes position/state updates through `/ui/bridge` as the settings-page surface (`window: settings`, `slot: center`, `grow: true` panel).
 - Project Skill: `.minimax/skills/clevis-plugin-rules/SKILL.md`.
 
 ## Quick start
 
-Prerequisites: Rust 1.100.1 and an existing Clevis CLI. Clevis dependencies are pinned to public commit `e6ed9b8e1b92614d8f170f479a58efd96d02fe3f` (`feat/common-storage-lifecycle-ui`), which includes `clevis-ui`.
+Prerequisites: Rust 1.100.1 and an existing Clevis CLI. Clevis dependencies are pinned to public commit `b17a81844395ed7f1570961c0e8c5ad0b690df0e` (`main`), which includes `clevis-ui` and the settings-page shell.
 
 ```bash
 cargo fmt --check
@@ -64,10 +68,13 @@ Install each `plugin.clevis` plus matching `.so` under `<plugin_dir>/agent/<name
 
 ```bash
 clevis grant agent-tools /agent/ui --socket <authenticated-control.sock>
+# Optional until a /common/clevis-gateway provider exists; banana preset clevis.* tools require it.
+clevis grant agent-tools /common/clevis-gateway --socket <authenticated-control.sock>
+clevis grant agent-ui /ui/render/r-gpui --socket <authenticated-control.sock>
 clevis grant agent-runtime /agent/context --socket <authenticated-control.sock>
 clevis grant agent-runtime /agent/model --socket <authenticated-control.sock>
 clevis grant agent-runtime /agent/tools --socket <authenticated-control.sock>
-clevis grant agent-runtime /agent/banana --socket <authenticated-control.sock>
+clevis grant agent-runtime /ui/agent-banana --socket <authenticated-control.sock>
 clevis grant agent-banana /ui/bridge --socket <authenticated-control.sock>
 ```
 
@@ -78,21 +85,38 @@ clevis call /agent/runtime run --socket <authenticated-control.sock> \
   --payload '{"session_id":"demo","goal":"click banana.button","confirmed":false}'
 ```
 
-The Banana surface appears in the existing GPUI renderer. Banana's worker thread advances the tween and publishes updated position/state through the bridge; it does not create a window or renderer.
+The Banana surface appears in the existing GPUI renderer's settings page: click the gear orb in the bottom-left corner to open the management page, where `banana.panel` renders in the center slot and grows into the available main area. Banana's worker thread advances the tween and publishes updated position/state through the bridge; it does not create a window or renderer.
+
+## Settings-page acceptance
+
+`scripts/e2e-settings.sh` launches a real Clevis host with `/ui/bridge` and `/ui/render/r-gpui` from `CLEVIS_ROOT`, grants and reloads the six plugins, checks that Banana is absent on the home canvas, clicks the gear orb (`shell.settings.orb`), verifies `remote:agent-banana/banana.panel:banana.demo_fly` is present in the `center` slot, captures the management page, then closes the gear and checks Banana is hidden again. Build release artifacts first:
+
+```bash
+cargo build --release --workspace
+CLEVIS_ROOT=/path/to/clevis ./scripts/e2e-settings.sh
+```
+
+It needs an X11 `DISPLAY`; artifacts land in `artifacts/settings-page/`.
 
 ## Safety model
 
-The model returns typed data, not code. Plans may only contain `list/click/type/scroll/drag/screenshot`. Targets must exist and match the allowlist. Typing and risky click IDs require confirmation. There is no shell tool or arbitrary script evaluation. Native Clevis plugins remain trusted in-process code; this policy is an application boundary, not a sandbox.
+The model returns typed data, not code. The closed tool catalog is `list/click/type/scroll/drag/screenshot` for `normal` sessions; only the `banana` preset (the desktop Banana singleton session) additionally sees `clevis.discover`, `clevis.describe` and `clevis.invoke`. UI targets must validate against the latest snapshot and match the `banana.`/`demo.` allowlist. Typing and risky click IDs require `confirmed=true`; `clevis.invoke` always requires `confirmed=true` plus Clevis grant approval enforced by the controlled gateway and is audited. Read-only discover/describe execute within the same pipeline. There is no shell tool or arbitrary script evaluation. Native Clevis plugins remain trusted in-process code; this policy is an application boundary, not a sandbox.
 
 ## Documentation
 
 - [Architecture](docs/architecture.md)
 - [Architecture options and research](docs/architecture-options.md)
 - [Agent loop](docs/agent-loop.md)
+- [Agent tools](docs/agent-tools.md)
 - [UI automation safety](docs/ui-automation-safety.md)
 - [Animation and state machine](docs/animation-state-machine.md)
 - [Clevis integration](docs/clevis-integration.md)
+- [r-gpui UI adapter](docs/agent-ui-r-gpui.md)
+
+## Agent UI acceptance
+
+`scripts/e2e-agent-ui.sh` launches a real Clevis host with `/ui/render/r-gpui` and checks the real `/agent/ui` adapter plus `/agent/tools`: `snapshot` lists `banana.demo_fly`, a missing target returns `ELEMENT_NOT_FOUND`, `type_text` reports `UNSUPPORTED` because r-gpui v1 has no input RPC; normal tools list exposes only six UI tools while banana scope exposes nine; `/agent/tools execute` clicks through `/agent/ui` and `/ui/bridge` (Banana reaches 600,178); unconfirmed typing/clevis.invoke returns `CONFIRMATION_REQUIRED`; confirmed type/scroll/drag pass through `UNSUPPORTED`; tools screenshot returns PNG metadata; banana `clevis.discover` reports `GATEWAY_UNAVAILABLE`; `/agent/tools audit` verifies caller/tool/target/outcome/error records; a full renderer id selector cancels the flight; `/agent/ui screenshot` returns a decoded PNG. Artifacts land in `artifacts/agent-ui/`.
 
 ## Status
 
-First prototype: mock provider and memory UI adapter only. No real LLM key is required or stored. Real providers, durable compaction, additional UI adapters and cross-process isolation are follow-up work.
+First prototype: mock provider, real r-gpui `/agent/ui` adapter for elements/click/screenshot, memory adapter for tests/fallback, and a real `/agent/tools` registry/policy/audit pipeline with `normal`/`banana` preset scoping. r-gpui v1 has no type/scroll/drag/bounds RPC; those operations validate targets and return explicit `UNSUPPORTED` errors until the upstream control protocol exposes them. The banana-only `clevis.discover`/`describe`/`invoke` tools are defined and scoped, but return `GATEWAY_UNAVAILABLE` until a controlled `/common/clevis-gateway` (or host gateway capability) is provided upstream. Runtime/desktop session preset wiring, real providers, durable compaction and cross-process isolation are follow-up work.

@@ -1,5 +1,5 @@
 plugin agent-tools 0.1.0
-description Agent tools plugin providing a closed UI tool registry, schemas, execution and default-deny permissions through agent-ui
+description Agent tools plugin providing a closed UI tool registry with preset scoping, schema validation, confirmation, audit and a controlled Clevis gateway port
 mount /agent/tools
 state 1
 concurrency 1
@@ -17,9 +17,17 @@ import /agent/ui 1 {
   rpc screenshot(bytes) -> bytes
 }
 
+import /common/clevis-gateway 1 optional {
+  description Optional controlled Clevis gateway for banana-preset discover, describe and invoke tools
+  rpc discover(bytes) -> bytes
+  rpc describe(bytes) -> bytes
+  rpc invoke(bytes) -> bytes
+}
+
 provide /agent/tools 1 {
-  description Tool registry service for discovering schemas and executing allowlisted UI actions through agent-ui
+  description Tool registry service for discovering preset-scoped schemas, executing allowlisted UI and banana gateway actions, and reading audit events
   rpc register(bytes) -> bytes
   rpc list(bytes) -> bytes
   rpc execute(bytes) -> bytes
+  rpc audit(bytes) -> bytes
 }

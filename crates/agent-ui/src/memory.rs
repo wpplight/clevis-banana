@@ -1,67 +1,16 @@
 use std::sync::Mutex;
 
-use agent_contracts::{ActionKind, AgentAction, Rect, Screenshot, UiElement};
+use agent_contracts::{Rect, Screenshot, UiElement};
 
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct AdapterError(pub String);
-
-/// Provider-neutral UI automation port. Implementations may wrap GPUI, CDP,
-/// AT-SPI or a test double. There is no shell or script-evaluation method.
-pub trait UiAutomationAdapter {
-    fn list(&self) -> Result<Vec<UiElement>, AdapterError>;
-    fn click(&self, target: &str) -> Result<(), AdapterError>;
-    fn type_text(&self, target: &str, text: &str) -> Result<(), AdapterError>;
-    fn scroll(&self, target: Option<&str>, delta: Rect) -> Result<(), AdapterError>;
-    fn drag(&self, target: &str, to: Rect) -> Result<(), AdapterError>;
-    fn screenshot(&self) -> Result<Screenshot, AdapterError>;
-
-    fn perform(&self, action: &AgentAction) -> Result<(), AdapterError> {
-        match action.kind {
-            ActionKind::List => {
-                self.list()?;
-                Ok(())
-            }
-            ActionKind::Click => self.click(required_target(action)?),
-            ActionKind::Type => self.type_text(
-                required_target(action)?,
-                action
-                    .text
-                    .as_deref()
-                    .ok_or_else(|| AdapterError("type requires text".into()))?,
-            ),
-            ActionKind::Scroll => self.scroll(
-                action.target.as_deref(),
-                action
-                    .delta
-                    .ok_or_else(|| AdapterError("scroll requires delta".into()))?,
-            ),
-            ActionKind::Drag => self.drag(
-                required_target(action)?,
-                action
-                    .to
-                    .ok_or_else(|| AdapterError("drag requires destination".into()))?,
-            ),
-            ActionKind::Screenshot => {
-                self.screenshot()?;
-                Ok(())
-            }
-        }
-    }
-}
-
-fn required_target(action: &AgentAction) -> Result<&str, AdapterError> {
-    action
-        .target
-        .as_deref()
-        .ok_or_else(|| AdapterError(format!("{:?} requires target", action.kind)))
-}
+use crate::{AdapterError, UiAutomationAdapter};
 
 #[derive(Debug, Default)]
 pub struct MemoryUiAdapter {
     pub elements: Vec<UiElement>,
     pub clicks: Mutex<Vec<String>>,
     pub typed: Mutex<Vec<(String, String)>>,
+    pub scrolls: Mutex<Vec<(Option<String>, Rect)>>,
+    pub drags: Mutex<Vec<(String, Rect)>>,
     pub screenshots: Mutex<u32>,
 }
 
@@ -93,6 +42,8 @@ impl MemoryUiAdapter {
             ],
             clicks: Mutex::new(Vec::new()),
             typed: Mutex::new(Vec::new()),
+            scrolls: Mutex::new(Vec::new()),
+            drags: Mutex::new(Vec::new()),
             screenshots: Mutex::new(0),
         }
     }
@@ -113,10 +64,15 @@ impl UiAutomationAdapter for MemoryUiAdapter {
             .push((target.into(), text.into()));
         Ok(())
     }
-    fn scroll(&self, _target: Option<&str>, _delta: Rect) -> Result<(), AdapterError> {
+    fn scroll(&self, target: Option<&str>, delta: Rect) -> Result<(), AdapterError> {
+        self.scrolls
+            .lock()
+            .unwrap()
+            .push((target.map(str::to_string), delta));
         Ok(())
     }
-    fn drag(&self, _target: &str, _to: Rect) -> Result<(), AdapterError> {
+    fn drag(&self, target: &str, to: Rect) -> Result<(), AdapterError> {
+        self.drags.lock().unwrap().push((target.into(), to));
         Ok(())
     }
     fn screenshot(&self) -> Result<Screenshot, AdapterError> {
@@ -132,15 +88,39 @@ impl UiAutomationAdapter for MemoryUiAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_contracts::AgentAction;
 
     #[test]
     fn memory_adapter_records_actions() {
         let adapter = MemoryUiAdapter::demo();
         adapter.click("banana.button").unwrap();
         adapter.type_text("banana.input", "hello").unwrap();
+        adapter
+            .scroll(Some("banana.viewport"), Rect::new(0.0, -120.0, 0.0, 0.0))
+            .unwrap();
+        adapter
+            .drag("banana.button", Rect::new(600.0, 200.0, 0.0, 0.0))
+            .unwrap();
         adapter.screenshot().unwrap();
         assert_eq!(adapter.clicks.lock().unwrap().len(), 1);
         assert_eq!(adapter.typed.lock().unwrap().len(), 1);
+        assert_eq!(adapter.scrolls.lock().unwrap().len(), 1);
+        assert_eq!(adapter.drags.lock().unwrap().len(), 1);
         assert_eq!(*adapter.screenshots.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn perform_validates_required_fields() {
+        let adapter = MemoryUiAdapter::demo();
+        let err = adapter
+            .perform(&AgentAction {
+                kind: agent_contracts::ActionKind::Type,
+                target: Some("banana.input".into()),
+                text: None,
+                delta: None,
+                to: None,
+            })
+            .unwrap_err();
+        assert_eq!(err.kind, crate::AdapterErrorKind::InvalidRequest);
     }
 }
