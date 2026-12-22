@@ -15,7 +15,7 @@ description: Apply Clevis native-plugin, /agent namespace, UI bridge and verific
 
 ## Manifest and ABI
 
-- Current upstream baseline: ABI v6, `HOST_API_VERSION = 8`, `RPC_VERSION = 1`, `CONTROL_PROTOCOL_VERSION = 1`.
+- Current upstream baseline: public commit `e6ed9b8e1b92614d8f170f479a58efd96d02fe3f` (`feat/common-storage-lifecycle-ui`); ABI v6, `HOST_API_VERSION = 8`, `RPC_VERSION = 1`, `CONTROL_PROTOCOL_VERSION = 1`.
 - Every plugin and every `import`/`provide` block requires a non-empty `description`.
 - Use `backend native`, `build cargo`, and artifact names matching each cdylib.
 - Cross-dylib data is serialized bytes or opaque handles; never pass Rust structs by reference across the ABI.

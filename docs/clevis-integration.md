@@ -2,7 +2,7 @@
 
 ## Versions and loading
 
-This repository pins Clevis commit `5238033f85d6a103522d0ffc1908728e67ab2dbd`: ABI v6, HostApi v8, RPC v1, control protocol v1. Six cdylibs are built under `plugins/agent/*`.
+This repository pins Clevis commit `e6ed9b8e1b92614d8f170f479a58efd96d02fe3f`: ABI v6, HostApi v8, RPC v1, control protocol v1. Six cdylibs are built under `plugins/agent/*`.
 
 Install each manifest and artifact under:
 
