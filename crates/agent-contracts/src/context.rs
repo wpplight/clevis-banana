@@ -33,6 +33,37 @@ pub struct ContextAppendResponse {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ContextAppendOnceRequest {
+    pub session_id: String,
+    pub request_id: String,
+    pub role: ContextRole,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ContextAppendOnceResponse {
+    pub sequence: u64,
+    pub total: usize,
+    pub duplicate: bool,
+}
+
+/// Traceable metadata for the compacted prefix of a session.
+///
+/// The summary covers all original entries in the inclusive sequence range
+/// `covered_from_sequence..=covered_through_sequence`. Its rendered content is
+/// also exposed as a synthetic `system` entry at `covered_through_sequence`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextSummary {
+    pub session_id: String,
+    pub strategy: String,
+    pub covered_from_sequence: u64,
+    pub covered_through_sequence: u64,
+    pub compacted_entries: usize,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ContextHistoryRequest {
     pub session_id: String,
     #[serde(default)]
@@ -42,6 +73,27 @@ pub struct ContextHistoryRequest {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ContextHistoryResponse {
     pub entries: Vec<ContextEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<ContextSummary>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextCompactRequest {
+    pub session_id: String,
+    #[serde(default)]
+    pub keep_recent: Option<usize>,
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ContextCompactResponse {
+    pub changed: bool,
+    pub compacted: usize,
+    pub remaining: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<ContextSummary>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -6,6 +6,7 @@
 /agent/tools -> /agent/ui -> /ui/render/r-gpui
 /agent/runtime -> /agent/tools
 /agent/context --------------> /agent/runtime
+/agent/context -> /common/storage -> /system/nexusdb/record
 /agent/model ----------------> /agent/runtime
 /agent/tools . . . . . . . . > /common/clevis-gateway (optional; banana preset; upstream pending)
 /ui/agent-banana -> /ui/bridge -> /ui/render/r-gpui
@@ -17,7 +18,7 @@ Arrows are Clevis manifest imports/RPC calls, not direct links to another plugin
 
 | Plugin | Owns | Does not own |
 | --- | --- | --- |
-| context | Session log, history, compaction, memory references | Model SDKs, UI |
+| context | Persistent per-session history, traceable extractive compaction, idempotent append, clear/reset | Model SDKs, UI, Agent orchestration |
 | model | Provider registry, complete/stream, retry policy | Tools, rendering |
 | ui | Semantic snapshots and real r-gpui adapter (elements/click/screenshot) | Tool permissions, agent loop, GPUI linkage |
 | tools | Closed catalog, preset/session scope, schema validation, allowlist/confirmation, timeout/cancel, audit, ClevisGateway port | Provider calls, rendering, calling undeclared interfaces |
@@ -41,7 +42,7 @@ Arrows are Clevis manifest imports/RPC calls, not direct links to another plugin
 ## Data flow
 
 1. A goal enters `/agent/runtime`.
-2. Runtime reads history from context and tool/element snapshots from tools.
+2. Runtime reads history (including any synthetic compaction summary entry) from context and tool/element snapshots from tools.
 3. Model returns a typed plan.
 4. Runtime emits Thinking/Flying/Acting events to Banana.
 5. Tools validates scope visibility, argument schema, allowlist and confirmation, records an audit event, then delegates UI operations to `/agent/ui` (which calls `/ui/render/r-gpui`) or banana-preset `clevis.*` tools to the controlled `ClevisGateway`.
@@ -50,7 +51,8 @@ Arrows are Clevis manifest imports/RPC calls, not direct links to another plugin
 
 ## Lifecycle and failure isolation
 
-- Context persists through host state APIs; tools audit is a bounded in-memory ring persisted best-effort through host state.
+- Context persists per-session records through `/common/storage` at path `/agent/context` (state schema 3), moves legacy host-state snapshots into `/common/storage` once during migration, and compacts deterministically with extractive summaries.
+- Tools audit is a bounded in-memory ring persisted best-effort through host state.
 - Model is stateless; tools/UI registries are generation-scoped.
 - Tools catalog/scope lives in `agent-tools`; tool visibility is filtered per request preset (`normal` UI tools only, `banana` adds `clevis.discover/describe/invoke`).
 - Runtime keeps only per-turn state.

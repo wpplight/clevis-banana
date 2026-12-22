@@ -9,6 +9,7 @@ dependencies = [
  "agent-contracts",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -101,8 +102,10 @@ version = "0.1.0"
 dependencies = [
  "agent-context",
  "agent-contracts",
+ "bincode",
  "clevis-plugin-sdk",
  "clevis-rpc",
+ "serde",
  "serde_json",
 ]
 

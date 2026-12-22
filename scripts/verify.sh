@@ -29,4 +29,11 @@ fi
 "$CARGO" check --workspace
 "$CARGO" test --workspace
 
+CLEVIS_REPO="${CLEVIS_REPO:-/home/wpp/nexus/clevis}"
+if [ -x "$CLEVIS_REPO/target/release/clevis-host" ] && [ -x "$CLEVIS_REPO/target/release/clevis" ] && [ -x "$ROOT/scripts/verify-context.sh" ]; then
+  "$ROOT/scripts/verify-context.sh"
+else
+  echo "Clevis host artifacts not found under $CLEVIS_REPO; skipped context host e2e" >&2
+fi
+
 echo "verify: ok"

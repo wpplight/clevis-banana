@@ -8,7 +8,7 @@ Banana UI is a declarative contributor to the existing `/ui/bridge`; `/ui/render
 
 | Plugin | Mount | Responsibility |
 | --- | --- | --- |
-| context | `/agent/context` | Session log, history, compaction and memory references |
+| context | `/agent/context` | Persistent per-session history over `/common/storage`, traceable extractive compaction, idempotent append and clear/reset |
 | model | `/agent/model` | Provider registry, typed completion and streaming |
 | ui | `/agent/ui` | Provider-neutral UI automation adapter and semantic snapshots |
 | tools | `/agent/tools` | Closed tool registry with preset/session scope, schema validation, allowlist/confirmation, audit and ClevisGateway port |
@@ -21,6 +21,7 @@ Dependency flow:
 /agent/tools -> /agent/ui -> /ui/render/r-gpui
 /agent/runtime -> /agent/tools
 /agent/context --------------> /agent/runtime
+/agent/context -> /common/storage -> /system/nexusdb/record
 /agent/model ----------------> /agent/runtime
 /agent/tools . . . . . . . . > /common/clevis-gateway (optional, banana preset only; upstream provider pending)
 /ui/agent-banana -> /ui/bridge -> /ui/render/r-gpui
@@ -30,7 +31,8 @@ Dependency flow:
 
 - Six Clevis manifests and generated RPC v1 bindings under `plugins/agent/*`.
 - Shared serializable contracts in `crates/agent-contracts`.
-- Mock context/model/runtime and a real `/agent/tools` pipeline: closed tool catalog, JSON schema validation, `normal`/`banana` preset scope filtering, allowlist/confirmation policy, stable error codes, timeout/cancel checks and bounded persistent audit (`/agent/tools audit`).
+- Persistent `/agent/context` history through `/common/storage` under its own mount path `/agent/context`, with per-session records, legacy host-state migration, idempotent append and deterministic extractive compaction.
+- Mock model/runtime plus a real `/agent/tools` pipeline: closed tool catalog, JSON schema validation, `normal`/`banana` preset scope filtering, allowlist/confirmation policy, stable error codes, timeout/cancel checks and bounded persistent audit (`/agent/tools audit`).
 - `/agent/tools` delegates UI operations to `/agent/ui` over its declared import. A banana-only `ClevisGateway` port (`clevis.discover`/`describe`/`invoke`) is declared over the optional `/common/clevis-gateway` import; it returns `GATEWAY_UNAVAILABLE` until upstream provides that controlled gateway.
 - Real `/agent/ui` adapter over the existing `/ui/render/r-gpui` service (elements/click/screenshot) with typed errors and selector resolution; `MemoryUiAdapter` is retained for tests/fallback via plugin config.
 - Banana state machine and cubic flight tween in `crates/banana-core`.
@@ -62,11 +64,18 @@ Build all native plugins:
 cargo build --workspace
 ```
 
-## Running in Clevis
-
-Install each `plugin.clevis` plus matching `.so` under `<plugin_dir>/agent/<name>/`. Grant the declared imports, for example:
+Real-host context verification (loads `/system/nexusdb`, `/common/storage` and `agent-context`; requires Clevis release binaries at `CLEVIS_REPO`, default `/home/wpp/nexus/clevis`):
 
 ```bash
+./scripts/verify-context.sh
+```
+
+## Running in Clevis
+
+Install each `plugin.clevis` plus matching `.so` under `<plugin_dir>/agent/<name>/`. The host must also load `/system/nexusdb` and `plugins/common/storage` (providing `/common/storage`) before `agent-context` can persist. `/agent/context` uses manifest state schema 3; legacy host-state schemas 1 and 2 are staged through `migrate_state` and moved into `/common/storage`. Grant the declared imports, for example:
+
+```bash
+clevis grant agent-context /common/storage --socket <authenticated-control.sock>
 clevis grant agent-tools /agent/ui --socket <authenticated-control.sock>
 # Optional until a /common/clevis-gateway provider exists; banana preset clevis.* tools require it.
 clevis grant agent-tools /common/clevis-gateway --socket <authenticated-control.sock>
@@ -78,7 +87,7 @@ clevis grant agent-runtime /ui/agent-banana --socket <authenticated-control.sock
 clevis grant agent-banana /ui/bridge --socket <authenticated-control.sock>
 ```
 
-Reload the plugins, then run:
+Reload the plugins after granting, then run:
 
 ```bash
 clevis call /agent/runtime run --socket <authenticated-control.sock> \
@@ -108,6 +117,7 @@ The model returns typed data, not code. The closed tool catalog is `list/click/t
 - [Architecture options and research](docs/architecture-options.md)
 - [Agent loop](docs/agent-loop.md)
 - [Agent tools](docs/agent-tools.md)
+- [Context persistence and compaction](docs/context-persistence.md)
 - [UI automation safety](docs/ui-automation-safety.md)
 - [Animation and state machine](docs/animation-state-machine.md)
 - [Clevis integration](docs/clevis-integration.md)
@@ -119,4 +129,4 @@ The model returns typed data, not code. The closed tool catalog is `list/click/t
 
 ## Status
 
-First prototype: mock provider, real r-gpui `/agent/ui` adapter for elements/click/screenshot, memory adapter for tests/fallback, and a real `/agent/tools` registry/policy/audit pipeline with `normal`/`banana` preset scoping. r-gpui v1 has no type/scroll/drag/bounds RPC; those operations validate targets and return explicit `UNSUPPORTED` errors until the upstream control protocol exposes them. The banana-only `clevis.discover`/`describe`/`invoke` tools are defined and scoped, but return `GATEWAY_UNAVAILABLE` until a controlled `/common/clevis-gateway` (or host gateway capability) is provided upstream. Runtime/desktop session preset wiring, real providers, durable compaction and cross-process isolation are follow-up work.
+First prototype: mock provider, real r-gpui `/agent/ui` adapter for elements/click/screenshot, memory adapter for tests/fallback, a real `/agent/tools` registry/policy/audit pipeline with `normal`/`banana` preset scoping, and durable per-session `/agent/context` history through `/common/storage` with deterministic extractive compaction. r-gpui v1 has no type/scroll/drag/bounds RPC; those operations validate targets and return explicit `UNSUPPORTED` errors until the upstream control protocol exposes them. The banana-only `clevis.discover`/`describe`/`invoke` tools are defined and scoped, but return `GATEWAY_UNAVAILABLE` until a controlled `/common/clevis-gateway` (or host gateway capability) is provided upstream. Runtime/desktop session preset wiring, real providers, approval/audit hardening and cross-process isolation are follow-up work.

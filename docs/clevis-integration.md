@@ -6,6 +6,8 @@ This repository pins Clevis commit `b17a81844395ed7f1570961c0e8c5ad0b690df0e`: A
 
 The pinned commit includes the GPUI shell that puts management panels behind the gear orb (`admin.settings.toggle`) and only mounts `window: settings` surfaces while it is open. No local Cargo override is needed.
 
+`/agent/context` imports `/common/storage 1`, so the host must load `/system/nexusdb` and `plugins/common/storage` (providing `/common/storage`) alongside the six plugins.
+
 Install each manifest and artifact under:
 
 ```text
@@ -22,6 +24,7 @@ The host validates descriptor size, ABI/API range, ID/version, interface hash, s
 ## Grants and reload
 
 ```bash
+clevis grant agent-context /common/storage --socket <authenticated-control.sock>
 clevis grant agent-tools /agent/ui --socket <authenticated-control.sock>
 # Optional until a /common/clevis-gateway provider exists; required for banana preset clevis.* tools.
 clevis grant agent-tools /common/clevis-gateway --socket <authenticated-control.sock>
@@ -33,7 +36,7 @@ clevis grant agent-runtime /ui/agent-banana --socket <authenticated-control.sock
 clevis grant agent-banana /ui/bridge --socket <authenticated-control.sock>
 ```
 
-Reload after granting. Required runtime imports fail closed if a dependency is absent; Banana's bridge import, `/agent/ui`'s renderer import and `/agent/tools`' Clevis gateway import are optional so the plugins can load before the grant/provider exists, with adapter/gateway calls returning typed `UNAVAILABLE`/`GATEWAY_UNAVAILABLE` until they exist. Without the gateway grant the host returns `PERMISSION_DENIED`, which tools preserves.
+Reload after granting. Required runtime imports fail closed if a dependency is absent; `/agent/context` needs the `/common/storage` grant to persist. Context manifest state schema is 3: legacy host-state schemas 1 and 2 are staged by `migrate_state` and then moved into `/common/storage` at plugin startup. Banana's bridge import, `/agent/ui`'s renderer import and `/agent/tools`' Clevis gateway import are optional so the plugins can load before the grant/provider exists, with adapter/gateway calls returning typed `UNAVAILABLE`/`GATEWAY_UNAVAILABLE` until they exist. Without the gateway grant the host returns `PERMISSION_DENIED`, which tools preserves.
 
 ## Callback path fix
 
@@ -74,5 +77,5 @@ Current Clevis `b17a818` has no interface-discovery HostApi and ordinary plugins
 
 - The control socket uses a startup token, `0600` permissions and peer UID checks.
 - Ordinary plugins cannot mount or receive grants under `/system/**` or `/common/**`.
-- The host does not link NexusDB. Context persists through host state APIs.
+- The host does not link NexusDB; only the storage plugin links it. Context persists per-session records through `/common/storage` at path `/agent/context` with keys `agent.context.v2.session.<hex>`, so `/common/storage` enforces caller mount path isolation. Host state (`agent.context.v1` and schema 2 per-session keys) is read only for one-time compatibility migration into `/common/storage` via the state schema 3 staging handoff.
 - Native plugins are trusted code; UI document validation is not a sandbox.

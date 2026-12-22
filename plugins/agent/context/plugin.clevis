@@ -1,15 +1,55 @@
 plugin agent-context 0.1.0
-description Agent context plugin managing sessions, ordered history and mock memory through host state persistence
+description Agent context plugin with /common/storage persistent per-session history, deterministic extractive compaction and idempotent append
 mount /agent/context
-state 1
+state 3
 concurrency 1
 backend native
 build cargo
 artifact libclevis_agent_context.so
 
+struct StoragePutRequest {
+  path: string
+  key: string
+  payload: bytes
+}
+
+struct StorageGetRequest {
+  path: string
+  key: string
+}
+
+struct StorageGetResponse {
+  found: bool
+  payload: bytes
+}
+
+struct StorageDeleteRequest {
+  path: string
+  key: string
+}
+
+struct StorageListRequest {
+  path: string
+  prefix: string
+}
+
+struct StorageListResponse {
+  keys: list<string>
+}
+
+import /common/storage 1 {
+  description Shared path-mapped storage service provided by the /common/storage plugin
+  rpc put(StoragePutRequest) -> bool
+  rpc get(StorageGetRequest) -> StorageGetResponse
+  rpc delete(StorageDeleteRequest) -> bool
+  rpc list(StorageListRequest) -> StorageListResponse
+}
+
 provide /agent/context 1 {
-  description Session context service for appending, reading and clearing ordered agent history
+  description Session context service for persistent history, traceable compaction summaries, idempotent append and clear/reset
   rpc append(bytes) -> bytes
+  rpc append_once(bytes) -> bytes
   rpc history(bytes) -> bytes
+  rpc compact(bytes) -> bytes
   rpc clear(bytes) -> bytes
 }
