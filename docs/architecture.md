@@ -19,7 +19,7 @@ Arrows are Clevis manifest imports/RPC calls, not direct links to another plugin
 | Plugin | Owns | Does not own |
 | --- | --- | --- |
 | context | Persistent per-session history, traceable extractive compaction, idempotent append, clear/reset | Model SDKs, UI, Agent orchestration |
-| model | Provider registry, complete/stream, retry policy | Tools, rendering |
+| model | Provider registry, OpenAI-compatible/OpenAI Responses/Anthropic/Gemini adapters, complete/stream/run, model discovery/capability metadata, optional pre-send egress gateway with `/common/storage` hash registry, retry/timeout/cancellation | Tools, rendering |
 | ui | Semantic snapshots and real r-gpui adapter (elements/click/screenshot) | Tool permissions, agent loop, GPUI linkage |
 | tools | Closed catalog, preset/session scope, schema validation, allowlist/confirmation, timeout/cancel, audit, ClevisGateway port | Provider calls, rendering, calling undeclared interfaces |
 | runtime | Per-turn orchestration, cancellation, event dispatch | Domain implementations |
@@ -28,8 +28,8 @@ Arrows are Clevis manifest imports/RPC calls, not direct links to another plugin
 ## Crate layering
 
 - `agent-contracts`: shared serializable types only.
-- `agent-context`, `agent-model`, `agent-ui`, `agent-tools`, `banana-core`, `agent-runtime`: pure Rust cores.
-- `plugins/agent/*`: cdylib adapters that translate RPC bytes to core types. `agent-ui`'s plugin wrapper implements `UiRendererTransport` over its declared `/ui/render/r-gpui` import; `agent-tools`' wrapper implements `UiAutomationAdapter` over `/agent/ui`, `ClevisGateway` over optional `/common/clevis-gateway`, and host-state audit persistence.
+- `agent-context`, `agent-model`, `agent-ui`, `agent-tools`, `banana-core`, `agent-runtime`: pure Rust cores. `agent-model` owns provider configuration, blocking HTTP/SSE transport, wire adapters, deterministic egress policy/placeholder derivation and the `EgressStore` abstraction without importing Clevis or GPUI; only the `/agent/model` plugin adapter maps `EgressStore` to `/common/storage`.
+- `plugins/agent/*`: cdylib adapters that translate RPC bytes to core types. `agent-ui`'s plugin wrapper implements `UiRendererTransport` over its declared `/ui/render/r-gpui` import; `agent-tools`' wrapper implements `UiAutomationAdapter` over `/agent/ui`, `ClevisGateway` over optional `/common/clevis-gateway`, and host-state audit persistence; `agent-model`'s wrapper maps `EgressStore` to the optional `/common/storage` import.
 - No workspace crate links GPUI. Rendering stays in Clevis `/ui/render/r-gpui`.
 
 ## UI automation adapter
@@ -53,7 +53,7 @@ Arrows are Clevis manifest imports/RPC calls, not direct links to another plugin
 
 - Context persists per-session records through `/common/storage` at path `/agent/context` (state schema 3), moves legacy host-state snapshots into `/common/storage` once during migration, and compacts deterministically with extractive summaries.
 - Tools audit is a bounded in-memory ring persisted best-effort through host state.
-- Model is stateless; tools/UI registries are generation-scoped.
+- Model provider state is stateless; the only model persistence is the optional egress hash registry under `/agent/model` through `/common/storage` (salted digests, placeholders, policy/scope metadata and salt; never plaintext), initialized lazily. Tools/UI registries are generation-scoped.
 - Tools catalog/scope lives in `agent-tools`; tool visibility is filtered per request preset (`normal` UI tools only, `banana` adds `clevis.discover/describe/invoke`).
 - Runtime keeps only per-turn state.
 - Banana owns a stoppable worker thread and removes its surface on deactivation.

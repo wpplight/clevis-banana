@@ -2,22 +2,115 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0x660851e0d583189c;
+pub const INTERFACE_HASH: u64 = 0xe55c8c3909056aff;
 pub const PLUGIN_ID: &str = "agent-model";
 pub const PLUGIN_VERSION: &str = "0.1.0";
-pub const PLUGIN_DESCRIPTION: &str = "Agent model plugin exposing a provider abstraction with mock completion and streaming responses";
+pub const PLUGIN_DESCRIPTION: &str = "Agent model plugin exposing a provider registry with OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, Google Gemini and deterministic mock adapters, plus an optional persistent outbound egress gateway";
+
+pub mod types {
+    use clevis_rpc::serde::{Deserialize, Serialize};
+
+    #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+    #[serde(crate = "clevis_rpc::serde")]
+    pub struct StoragePutRequest {
+        pub path: String,
+        pub key: String,
+        pub payload: Vec<u8>,
+    }
+
+    #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+    #[serde(crate = "clevis_rpc::serde")]
+    pub struct StorageGetRequest {
+        pub path: String,
+        pub key: String,
+    }
+
+    #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+    #[serde(crate = "clevis_rpc::serde")]
+    pub struct StorageGetResponse {
+        pub found: bool,
+        pub payload: Vec<u8>,
+    }
+
+    #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+    #[serde(crate = "clevis_rpc::serde")]
+    pub struct StorageDeleteRequest {
+        pub path: String,
+        pub key: String,
+    }
+
+    #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+    #[serde(crate = "clevis_rpc::serde")]
+    pub struct StorageListRequest {
+        pub path: String,
+        pub prefix: String,
+    }
+
+    #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+    #[serde(crate = "clevis_rpc::serde")]
+    pub struct StorageListResponse {
+        pub keys: Vec<String>,
+    }
+
+}
 
 pub mod imports {
+    pub mod common_storage {
+        pub const PATH: &str = "/common/storage";
+        pub const VERSION: u32 = 1;
+        pub const OPTIONAL: bool = true;
+        pub const DESCRIPTION: &str = "Shared path-mapped storage service used by the optional persistent egress registry";
+        pub const PUT: &str = "put";
+        pub const PUT_KIND: &str = "rpc";
+        pub const GET: &str = "get";
+        pub const GET_KIND: &str = "rpc";
+        pub const DELETE: &str = "delete";
+        pub const DELETE_KIND: &str = "rpc";
+        pub const LIST: &str = "list";
+        pub const LIST_KIND: &str = "rpc";
+        pub struct Client<'a> { host: &'a clevis_plugin_sdk::HostContext }
+        impl<'a> Client<'a> {
+            pub fn new(host: &'a clevis_plugin_sdk::HostContext) -> Self { Self { host } }
+            pub fn put(&self, request: &super::super::types::StoragePutRequest) -> Result<bool, clevis_rpc::RpcError> {
+                let payload = clevis_rpc::encode_typed(request)?;
+                let reply = self.host.invoke(PATH, PUT, payload)?;
+                clevis_rpc::decode_typed::<bool>(&reply)
+            }
+            pub fn get(&self, request: &super::super::types::StorageGetRequest) -> Result<super::super::types::StorageGetResponse, clevis_rpc::RpcError> {
+                let payload = clevis_rpc::encode_typed(request)?;
+                let reply = self.host.invoke(PATH, GET, payload)?;
+                clevis_rpc::decode_typed::<super::super::types::StorageGetResponse>(&reply)
+            }
+            pub fn delete(&self, request: &super::super::types::StorageDeleteRequest) -> Result<bool, clevis_rpc::RpcError> {
+                let payload = clevis_rpc::encode_typed(request)?;
+                let reply = self.host.invoke(PATH, DELETE, payload)?;
+                clevis_rpc::decode_typed::<bool>(&reply)
+            }
+            pub fn list(&self, request: &super::super::types::StorageListRequest) -> Result<super::super::types::StorageListResponse, clevis_rpc::RpcError> {
+                let payload = clevis_rpc::encode_typed(request)?;
+                let reply = self.host.invoke(PATH, LIST, payload)?;
+                clevis_rpc::decode_typed::<super::super::types::StorageListResponse>(&reply)
+            }
+        }
+    }
 }
 
 pub mod provides {
     pub mod agent_model {
         pub const PATH: &str = "/agent/model";
         pub const VERSION: u32 = 1;
-        pub const DESCRIPTION: &str = "Model provider service for typed plan completion and chunked streaming responses";
+        pub const DESCRIPTION: &str = "Model provider service for typed plan completion, typed chat run/stream, provider diagnostics, bounded model discovery and optional outbound egress redaction";
         pub const COMPLETE: &str = "complete";
         pub const COMPLETE_KIND: &str = "rpc";
         pub const TOKENS: &str = "tokens";
         pub const TOKENS_KIND: &str = "stream";
+        pub const RUN: &str = "run";
+        pub const RUN_KIND: &str = "rpc";
+        pub const STREAM_CHAT: &str = "stream_chat";
+        pub const STREAM_CHAT_KIND: &str = "stream";
+        pub const PROVIDERS: &str = "providers";
+        pub const PROVIDERS_KIND: &str = "rpc";
+        pub const DISCOVER: &str = "discover";
+        pub const DISCOVER_KIND: &str = "rpc";
     }
 }

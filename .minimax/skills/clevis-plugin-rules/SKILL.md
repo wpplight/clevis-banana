@@ -9,7 +9,7 @@ description: Apply Clevis native-plugin, /agent namespace, UI bridge and verific
 
 - This is a six-plugin Clevis repository under `plugins/agent/*`; do not create a standalone GPUI app or a new renderer.
 - Mounts: `/agent/context`, `/agent/model`, `/agent/ui`, `/agent/tools`, `/agent/runtime`, and `/ui/agent-banana` (plugin id `agent-banana`; aligned with `ui-bridge`'s `/ui/<owner>` callback path).
-- Dependency direction: `/agent/tools -> /agent/ui -> /ui/render/r-gpui`; `/agent/runtime -> /agent/tools`; `context -> runtime`; `model -> runtime`; `/agent/tools` optionally imports `/common/clevis-gateway` for banana-preset `clevis.*` tools; `/ui/agent-banana -> /ui/bridge -> /ui/render/r-gpui`.
+- Dependency direction: `/agent/tools -> /agent/ui -> /ui/render/r-gpui`; `/agent/runtime -> /agent/tools`; `context -> runtime`; `model -> runtime`; `/agent/tools` optionally imports `/common/clevis-gateway` for banana-preset `clevis.*` tools; `/agent/model` optionally imports `/common/storage` for its egress hash registry; `/ui/agent-banana -> /ui/bridge -> /ui/render/r-gpui`.
 - `agent-contracts` is foundation-level shared data. Core crates must not import Clevis runtime or GPUI. Plugin wrappers own Clevis SDK/RPC/UI dependencies.
 - The Clevis host must not directly link NexusDB. Plugin persistence goes through `/common/storage` under the caller's mount path (host state APIs are only for compatibility migration/host-owned state); ordinary plugins never receive `/system/**` grants.
 
@@ -24,7 +24,7 @@ description: Apply Clevis native-plugin, /agent namespace, UI bridge and verific
 ## Plugin boundaries
 
 - `/agent/context`: canonical per-session history and deterministic extractive compaction; no provider SDK or Agent orchestration. Persist through `/common/storage` under path `/agent/context`; host state is only a one-time compatibility migration path; never link NexusDB.
-- `/agent/model`: provider registry and stream contract; no UI or tool policy.
+- `/agent/model`: provider registry and stream contract with OpenAI-compatible Chat Completions, OpenAI Responses, Anthropic Messages and Google Gemini adapters, bounded model discovery/capability metadata, optional pre-send egress gateway with persistent `/common/storage` hash registry at path `/agent/model`, plus deterministic `MockProvider`; no UI or tool policy.
 - `/agent/ui`: automation adapter only; default real r-gpui adapter in `crates/agent-ui` (`RpcUiAdapter` over declared `/ui/render/r-gpui` import), memory adapter retained for tests/fallback via config `{"adapter":"memory"}`; no agent orchestration, no GPUI linkage.
 - `/agent/tools`: closed tool catalog (`list/click/type/scroll/drag/screenshot`), JSON schema validation, per-preset/session scope (`normal` UI only; `banana` adds `clevis.discover/describe/invoke`), allowlist/confirmation, timeout/cancel checks and audit (`/agent/tools audit`). UI calls go through `/agent/ui` over the declared import; banana `clevis.*` tools use the `ClevisGateway` port over optional `/common/clevis-gateway` (or return explicit `GATEWAY_UNAVAILABLE`).
 - `/agent/runtime`: thin per-turn orchestration; imports context/model/tools and `/ui/agent-banana`; must not duplicate their domain logic.
@@ -82,7 +82,9 @@ cargo fmt --check
 cargo check --workspace
 cargo test --workspace
 ./scripts/verify-context.sh
+./scripts/verify-model-egress.sh
 ./scripts/verify.sh
+cargo test -p agent-model -p clevis-agent-model
 # release builds of both checkouts first, then real host + r-gpui:
 ./scripts/e2e-settings.sh
 ./scripts/e2e-agent-ui.sh
@@ -90,6 +92,7 @@ cargo test --workspace
 
 - Regenerate RPC after manifest changes and commit generated files.
 - `scripts/verify-context.sh` starts a real Clevis host with `nexusdb`, `common/storage` and `agent-context`, using `.clevis-context` as a disposable run directory, and removes it on exit.
+- `scripts/verify-model-egress.sh` starts a real Clevis host with `nexusdb`, `common/storage` and `agent-model`, uses `.clevis-model-egress` as a disposable run directory (unless `CLEVIS_MODEL_EGRESS_KEEP` is set), and removes it on exit.
 - `scripts/verify.sh` uses `.clevis-verify` as a disposable run directory and removes it on exit.
 - Do not modify the upstream Clevis checkout while working here. Update the Clevis rev in `Cargo.toml` when upstream lands API/UI changes.
 
@@ -99,4 +102,8 @@ cargo test --workspace
 - Flight uses time-based cubic easing and logical coordinates from `banana-core`.
 - LLM output is a typed `Plan`; allowed actions are `list/click/type/scroll/drag/screenshot` only.
 - Default target prefixes: `banana.` and `demo.`. Typing and risky click IDs require confirmation. No arbitrary shell action exists.
-- Keep `MockProvider` deterministic. Real providers implement `LlmProvider` and return the same typed response.
+- Keep `MockProvider` deterministic; empty model plugin config defaults to it. Real providers implement `ChatProvider` (`complete`/`stream` over `ChatRequest`/`ChatResponse`/`StreamEvent`) and are wrapped by `ProviderLlmAdapter` to return the same typed `ModelResponse`/`Plan`.
+- Model API keys come only from plugin config `api_key_env`/`api_key` (or provider auth headers); never hardcode or log them. Provider docs: `docs/model-providers.md`; protocol tests use local mock HTTP fixtures with no real keys. `/agent/model` RPC methods: `complete`, `tokens`, `run`, `stream_chat`, `providers`, `discover`.
+- Model routes may load without `model` so `discover` can list models/capabilities first; `complete`/`run` fail with `invalid_config` until a model is configured or passed. `discover` only calls model-list GET endpoints (never inference), uses bounded auto-probe/pagination, applies manual overrides over list fields over offline catalog over `unknown`, and must never return or leak keys or sensitive headers.
+- Egress redaction has exactly one pre-send entry (`EgressGateway` in `HttpProvider`, before retry/HTTP for all four protocols and stream/complete). It is disabled by default; when enabled it redacts only outbound JSON body string values, never rewrites local history, does not rehydrate placeholders, and derives deterministic HMAC placeholders from salt + policy fingerprint (rules/literal terms/allowlist/format/matching/builtin version) + session scope hash + kind + value. Repeated calls, retries, reloads, host restarts and processes must produce byte-identical requests; appending messages must preserve old serialized prefix bytes; existing placeholders are protected from re-redaction; policy changes explicitly change fingerprint/prefix and retain old mappings.
+- `/agent/model` declares `import /common/storage 1 optional` and writes the egress registry only under `/agent/model` keys `egress/v1/policy/...`, `egress/v1/map/...`, `egress/v1/claim/...`; grant `clevis grant agent-model /common/storage` only when egress is enabled. Storage metadata stores only salted fingerprints, placeholders, kind/policy/scope metadata and salt (never plaintext or headers). Registry init is lazy for host startup; enabled + storage unavailable must fail explicitly (`egress_failed` / `EGRESS_FAILED`), never fall back to random/temporary mappings. No eviction/TTL; collisions detected via secondary digest and placeholder claims; old policy namespaces are retained.

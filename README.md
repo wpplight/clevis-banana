@@ -9,7 +9,7 @@ Banana UI is a declarative contributor to the existing `/ui/bridge`; `/ui/render
 | Plugin | Mount | Responsibility |
 | --- | --- | --- |
 | context | `/agent/context` | Persistent per-session history over `/common/storage`, traceable extractive compaction, idempotent append and clear/reset |
-| model | `/agent/model` | Provider registry, typed completion and streaming |
+| model | `/agent/model` | Provider registry, OpenAI-compatible/OpenAI Responses/Anthropic/Gemini adapters, typed completion, chat run/stream, model discovery and optional persistent outbound egress redaction |
 | ui | `/agent/ui` | Provider-neutral UI automation adapter and semantic snapshots |
 | tools | `/agent/tools` | Closed tool registry with preset/session scope, schema validation, allowlist/confirmation, audit and ClevisGateway port |
 | runtime | `/agent/runtime` | Thin per-turn orchestration and event dispatch |
@@ -32,7 +32,10 @@ Dependency flow:
 - Six Clevis manifests and generated RPC v1 bindings under `plugins/agent/*`.
 - Shared serializable contracts in `crates/agent-contracts`.
 - Persistent `/agent/context` history through `/common/storage` under its own mount path `/agent/context`, with per-session records, legacy host-state migration, idempotent append and deterministic extractive compaction.
-- Mock model/runtime plus a real `/agent/tools` pipeline: closed tool catalog, JSON schema validation, `normal`/`banana` preset scope filtering, allowlist/confirmation policy, stable error codes, timeout/cancel checks and bounded persistent audit (`/agent/tools audit`).
+- Real `/agent/tools` pipeline: closed tool catalog, JSON schema validation, `normal`/`banana` preset scope filtering, allowlist/confirmation policy, stable error codes, timeout/cancel checks and bounded persistent audit (`/agent/tools audit`).
+- Real model provider layer in `crates/agent-model`: OpenAI-compatible Chat Completions, OpenAI Responses, Anthropic Messages and Google Gemini adapters, config/env API keys, blocking run/stream, retry/timeout/cancellation, structured output and tool calls. Empty plugin config still defaults to the deterministic `MockProvider`.
+- Bounded model discovery (`/agent/model discover`) with OpenAI/Anthropic/Gemini/Responses model-list probing, pagination, offline capability catalog, unified capability metadata, manual overrides and secret redaction; provider routes can load without a selected model and discover first.
+- Optional pre-send egress gateway in `agent-model` shared by all four protocols and retry/stream paths: deterministic rule-based redaction (built-ins, external literal terms, custom regex rules, allowlist, replacement format and explicit case/normalization options), stable HMAC placeholders with policy fingerprint diagnostics, and a persistent hash registry over Clevis `/common/storage` (optional manifest import, path `/agent/model`). Disabled by default; enabled without storage fails explicitly instead of using temporary mappings.
 - `/agent/tools` delegates UI operations to `/agent/ui` over its declared import. A banana-only `ClevisGateway` port (`clevis.discover`/`describe`/`invoke`) is declared over the optional `/common/clevis-gateway` import; it returns `GATEWAY_UNAVAILABLE` until upstream provides that controlled gateway.
 - Real `/agent/ui` adapter over the existing `/ui/render/r-gpui` service (elements/click/screenshot) with typed errors and selector resolution; `MemoryUiAdapter` is retained for tests/fallback via plugin config.
 - Banana state machine and cubic flight tween in `crates/banana-core`.
@@ -47,6 +50,12 @@ Prerequisites: Rust 1.100.1 and an existing Clevis CLI. Clevis dependencies are 
 cargo fmt --check
 cargo check --workspace
 cargo test --workspace
+```
+
+Real-host egress/storage verification (loads `/system/nexusdb`, `/common/storage` and `agent-model`; requires Clevis release binaries at `CLEVIS_REPO`, default `/home/wpp/nexus/clevis`):
+
+```bash
+./scripts/verify-model-egress.sh
 ```
 
 Regenerate and validate all plugin contracts:
@@ -72,7 +81,7 @@ Real-host context verification (loads `/system/nexusdb`, `/common/storage` and `
 
 ## Running in Clevis
 
-Install each `plugin.clevis` plus matching `.so` under `<plugin_dir>/agent/<name>/`. The host must also load `/system/nexusdb` and `plugins/common/storage` (providing `/common/storage`) before `agent-context` can persist. `/agent/context` uses manifest state schema 3; legacy host-state schemas 1 and 2 are staged through `migrate_state` and moved into `/common/storage`. Grant the declared imports, for example:
+Install each `plugin.clevis` plus matching `.so` under `<plugin_dir>/agent/<name>/`. The host must also load `/system/nexusdb` and `plugins/common/storage` (providing `/common/storage`) before `agent-context` can persist (and before `agent-model` can persist its egress hash registry when egress is enabled). `/agent/context` uses manifest state schema 3; legacy host-state schemas 1 and 2 are staged through `migrate_state` and moved into `/common/storage`. Grant the declared imports, for example:
 
 ```bash
 clevis grant agent-context /common/storage --socket <authenticated-control.sock>
@@ -82,6 +91,7 @@ clevis grant agent-tools /common/clevis-gateway --socket <authenticated-control.
 clevis grant agent-ui /ui/render/r-gpui --socket <authenticated-control.sock>
 clevis grant agent-runtime /agent/context --socket <authenticated-control.sock>
 clevis grant agent-runtime /agent/model --socket <authenticated-control.sock>
+clevis grant agent-model /common/storage --socket <authenticated-control.sock> # required only when egress is enabled
 clevis grant agent-runtime /agent/tools --socket <authenticated-control.sock>
 clevis grant agent-runtime /ui/agent-banana --socket <authenticated-control.sock>
 clevis grant agent-banana /ui/bridge --socket <authenticated-control.sock>
@@ -114,6 +124,7 @@ The model returns typed data, not code. The closed tool catalog is `list/click/t
 ## Documentation
 
 - [Architecture](docs/architecture.md)
+- [Model providers](docs/model-providers.md)
 - [Architecture options and research](docs/architecture-options.md)
 - [Agent loop](docs/agent-loop.md)
 - [Agent tools](docs/agent-tools.md)
@@ -129,4 +140,4 @@ The model returns typed data, not code. The closed tool catalog is `list/click/t
 
 ## Status
 
-First prototype: mock provider, real r-gpui `/agent/ui` adapter for elements/click/screenshot, memory adapter for tests/fallback, a real `/agent/tools` registry/policy/audit pipeline with `normal`/`banana` preset scoping, and durable per-session `/agent/context` history through `/common/storage` with deterministic extractive compaction. r-gpui v1 has no type/scroll/drag/bounds RPC; those operations validate targets and return explicit `UNSUPPORTED` errors until the upstream control protocol exposes them. The banana-only `clevis.discover`/`describe`/`invoke` tools are defined and scoped, but return `GATEWAY_UNAVAILABLE` until a controlled `/common/clevis-gateway` (or host gateway capability) is provided upstream. Runtime/desktop session preset wiring, real providers, approval/audit hardening and cross-process isolation are follow-up work.
+First prototype: `/agent/model` ships a real provider layer alongside the deterministic `MockProvider` (empty plugin config still defaults to the mock). Real providers are configured with JSON (`api_key_env` or `api_key`, never hardcoded) and support OpenAI-compatible Chat Completions, OpenAI Responses, Anthropic Messages and Google Gemini over blocking HTTP with SSE streaming, retry/timeout/cancellation, usage/error mapping, structured output and tool calls; `/agent/model discover` performs bounded model-list probing (no inference calls), merges list fields with an offline capability catalog, supports manual capability overrides, marks unknown capabilities explicitly, and redacts API keys and sensitive headers from errors and responses. The optional egress gateway redacts outbound JSON request bodies before HTTP send, derives deterministic placeholders scoped by policy fingerprint and session, and persists only salted digests/placeholder metadata through `/common/storage` at path `/agent/model`; it does not rehydrate placeholders or rewrite local history. No API key is stored in the repository. The UI side has a real r-gpui `/agent/ui` adapter for elements/click/screenshot with memory adapter for tests/fallback, a real `/agent/tools` registry/policy/audit pipeline with `normal`/`banana` preset scoping, and durable per-session `/agent/context` history through `/common/storage` with deterministic extractive compaction. r-gpui v1 has no type/scroll/drag/bounds RPC; those operations validate targets and return explicit `UNSUPPORTED` errors until the upstream control protocol exposes them. The banana-only `clevis.discover`/`describe`/`invoke` tools are defined and scoped, but return `GATEWAY_UNAVAILABLE` until a controlled `/common/clevis-gateway` (or host gateway capability) is provided upstream. Multimodal inputs, runtime/desktop session preset wiring, approval/audit hardening and cross-process isolation are follow-up work.

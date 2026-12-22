@@ -2,11 +2,11 @@
 
 ## Versions and loading
 
-This repository pins Clevis commit `898ec5e21a6a597823301d363df19fce586c5ce6`: ABI v6, HostApi v8, RPC v1, control protocol v1. Six cdylibs are built under `plugins/agent/*`. Manifest mounts are five `/agent/*` services plus Banana at `/ui/agent-banana` (to match `/ui/bridge` callbacks); `/agent/ui` declares an optional import of `/ui/render/r-gpui`, and `/agent/tools` declares an optional import of `/common/clevis-gateway` for banana-preset `clevis.*` tools.
+This repository pins Clevis commit `898ec5e21a6a597823301d363df19fce586c5ce6`: ABI v6, HostApi v8, RPC v1, control protocol v1. Six cdylibs are built under `plugins/agent/*`. Manifest mounts are five `/agent/*` services plus Banana at `/ui/agent-banana` (to match `/ui/bridge` callbacks); `/agent/ui` declares an optional import of `/ui/render/r-gpui`, `/agent/tools` declares an optional import of `/common/clevis-gateway` for banana-preset `clevis.*` tools, and `/agent/model` declares an optional import of `/common/storage` for its egress hash registry.
 
 The pinned commit includes the GPUI shell that puts management panels behind the gear orb (`admin.settings.toggle`) and only mounts `window: settings` surfaces while it is open; it also adds the optional settings surface `category` (default `core`), a category sidebar and a shell open/close animation. No local Cargo override is needed.
 
-`/agent/context` imports `/common/storage 1`, so the host must load `/system/nexusdb` and `plugins/common/storage` (providing `/common/storage`) alongside the six plugins.
+`/agent/context` imports `/common/storage 1`, and `/agent/model` optionally imports it for egress redaction, so the host must load `/system/nexusdb` and `plugins/common/storage` (providing `/common/storage`) alongside the six plugins.
 
 Install each manifest and artifact under:
 
@@ -25,6 +25,7 @@ The host validates descriptor size, ABI/API range, ID/version, interface hash, s
 
 ```bash
 clevis grant agent-context /common/storage --socket <authenticated-control.sock>
+clevis grant agent-model /common/storage --socket <authenticated-control.sock> # optional; required only when model egress is enabled
 clevis grant agent-tools /agent/ui --socket <authenticated-control.sock>
 # Optional until a /common/clevis-gateway provider exists; required for banana preset clevis.* tools.
 clevis grant agent-tools /common/clevis-gateway --socket <authenticated-control.sock>
@@ -36,7 +37,7 @@ clevis grant agent-runtime /ui/agent-banana --socket <authenticated-control.sock
 clevis grant agent-banana /ui/bridge --socket <authenticated-control.sock>
 ```
 
-Reload after granting. Required runtime imports fail closed if a dependency is absent; `/agent/context` needs the `/common/storage` grant to persist. Context manifest state schema is 3: legacy host-state schemas 1 and 2 are staged by `migrate_state` and then moved into `/common/storage` at plugin startup. Banana's bridge import, `/agent/ui`'s renderer import and `/agent/tools`' Clevis gateway import are optional so the plugins can load before the grant/provider exists, with adapter/gateway calls returning typed `UNAVAILABLE`/`GATEWAY_UNAVAILABLE` until they exist. Without the gateway grant the host returns `PERMISSION_DENIED`, which tools preserves.
+Reload after granting. Required runtime imports fail closed if a dependency is absent; `/agent/context` needs the `/common/storage` grant to persist. Context manifest state schema is 3: legacy host-state schemas 1 and 2 are staged by `migrate_state` and then moved into `/common/storage` at plugin startup. Banana's bridge import, `/agent/ui`'s renderer import, `/agent/tools`' Clevis gateway import and `/agent/model`'s storage import are optional so the plugins can load before the grant/provider exists, with adapter/gateway calls returning typed `UNAVAILABLE`/`GATEWAY_UNAVAILABLE` until they exist; when model egress is enabled without `/common/storage` access, requests fail explicitly with `EGRESS_FAILED`. Without the gateway grant the host returns `PERMISSION_DENIED`, which tools preserves.
 
 ## Callback path fix
 
@@ -58,6 +59,12 @@ clevis call /agent/tools execute --socket <authenticated-control.sock> \
   --payload '{"name":"click","arguments":{"target":"banana.demo_fly"},"confirmed":false,"session_id":"demo","preset":"normal"}'
 clevis call /agent/tools audit --socket <authenticated-control.sock> --payload '{"limit":50}'
 ```
+
+## Model provider config
+
+`/agent/model` reads its plugin config as JSON. Empty config keeps the deterministic mock provider. To select a real provider, configure a single provider object or a `{default, providers}` registry with `api_key_env`/`api_key`, model, base URL, headers, timeouts, retry and defaults; provider routes may omit `model` and call `discover` first to list models and capabilities, then set `model` (or pass `ChatRequest.model`) for inference. See [Model providers](model-providers.md). API keys are resolved from environment variables or config at request time and are never logged by the plugin; discovery errors/warnings also redact keys and sensitive header values.
+
+The model plugin also declares an optional `import /common/storage 1 optional` for its outbound egress hash registry. The host must load `/system/nexusdb` and `plugins/common/storage`, and grant `clevis grant agent-model /common/storage` when `egress.enabled` is true. The plugin writes only under storage path `/agent/model` (keys `egress/v1/...`) and stores salted fingerprints, placeholders, kinds, policy/scope metadata and salt; it never persists plaintext secrets or headers. With egress disabled no storage service or grant is required. When enabled, the registry is initialized lazily on the first outbound request (or `ensure_ready`); if storage is unavailable or unauthorized, that request fails explicitly with `egress_failed` (`EGRESS_FAILED` at the plugin RPC boundary) instead of falling back to a temporary mapping.
 
 ## Rendering
 
