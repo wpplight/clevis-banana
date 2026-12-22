@@ -5,6 +5,7 @@
 ```text
 /agent/ui -> /agent/tools -> /agent/runtime -> /agent/banana
 /agent/context --------------> /agent/runtime
+/agent/context -> /common/storage -> /system/nexusdb/record
 /agent/model ----------------> /agent/runtime
 /agent/banana -> /ui/bridge -> /ui/render/r-gpui
 ```
@@ -15,7 +16,7 @@ Arrows are Clevis manifest imports/RPC calls, not direct links to another plugin
 
 | Plugin | Owns | Does not own |
 | --- | --- | --- |
-| context | Session log, history, compaction, memory references | Model SDKs, UI |
+| context | Persistent per-session history, traceable extractive compaction, idempotent append, clear/reset | Model SDKs, UI, Agent orchestration |
 | model | Provider registry, complete/stream, retry policy | Tools, rendering |
 | ui | Semantic snapshots and automation adapter | Tool permissions, agent loop |
 | tools | Tool schemas, execution pipeline, allowlist, confirmation, audit | Provider calls, rendering |
@@ -32,7 +33,7 @@ Arrows are Clevis manifest imports/RPC calls, not direct links to another plugin
 ## Data flow
 
 1. A goal enters `/agent/runtime`.
-2. Runtime reads history from context and tool/element snapshots from tools.
+2. Runtime reads history (including any synthetic compaction summary entry) from context and tool/element snapshots from tools.
 3. Model returns a typed plan.
 4. Runtime emits Thinking/Flying/Acting events to Banana.
 5. Tools validates each call and delegates the UI operation to `/agent/ui`.
@@ -41,7 +42,7 @@ Arrows are Clevis manifest imports/RPC calls, not direct links to another plugin
 
 ## Lifecycle and failure isolation
 
-- Context persists through host state APIs.
+- Context persists per-session records through `/common/storage` at path `/agent/context` (state schema 3), moves legacy host-state snapshots into `/common/storage` once during migration, and compacts deterministically with extractive summaries.
 - Model is stateless; tools/UI registries are generation-scoped.
 - Runtime keeps only per-turn state.
 - Banana owns a stoppable worker thread and removes its surface on deactivation.

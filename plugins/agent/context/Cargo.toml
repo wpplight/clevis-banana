@@ -10,6 +10,8 @@ crate-type = ["cdylib"]
 [dependencies]
 agent-contracts.workspace = true
 agent-context.workspace = true
+bincode = "1.3"
 clevis-plugin-sdk.workspace = true
 clevis-rpc.workspace = true
+serde.workspace = true
 serde_json.workspace = true
