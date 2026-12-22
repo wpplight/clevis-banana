@@ -2,7 +2,7 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0x653f91a844087595;
+pub const INTERFACE_HASH: u64 = 0xde4fe2ba899f3876;
 pub const PLUGIN_ID: &str = "agent-runtime";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const PLUGIN_DESCRIPTION: &str = "Agent runtime plugin orchestrating context history, model planning, tool execution and Banana events through declared RPC imports";
@@ -73,8 +73,8 @@ pub mod imports {
             }
         }
     }
-    pub mod agent_banana {
-        pub const PATH: &str = "/agent/banana";
+    pub mod ui_agent_banana {
+        pub const PATH: &str = "/ui/agent-banana";
         pub const VERSION: u32 = 1;
         pub const OPTIONAL: bool = false;
         pub const DESCRIPTION: &str = "Banana service receiving thinking, flying, acting, idle and failure events";

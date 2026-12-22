@@ -2,10 +2,10 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0x097186f7e65b967f;
+pub const INTERFACE_HASH: u64 = 0xb876c0742356abf7;
 pub const PLUGIN_ID: &str = "agent-tools";
 pub const PLUGIN_VERSION: &str = "0.1.0";
-pub const PLUGIN_DESCRIPTION: &str = "Agent tools plugin providing a closed UI tool registry, schemas, execution and default-deny permissions through agent-ui";
+pub const PLUGIN_DESCRIPTION: &str = "Agent tools plugin providing a closed UI tool registry with preset scoping, schema validation, confirmation, audit and a controlled Clevis gateway port";
 
 pub mod imports {
     pub mod agent_ui {
@@ -60,18 +60,51 @@ pub mod imports {
             }
         }
     }
+    pub mod common_clevis_gateway {
+        pub const PATH: &str = "/common/clevis-gateway";
+        pub const VERSION: u32 = 1;
+        pub const OPTIONAL: bool = true;
+        pub const DESCRIPTION: &str = "Optional controlled Clevis gateway for banana-preset discover, describe and invoke tools";
+        pub const DISCOVER: &str = "discover";
+        pub const DISCOVER_KIND: &str = "rpc";
+        pub const DESCRIBE: &str = "describe";
+        pub const DESCRIBE_KIND: &str = "rpc";
+        pub const INVOKE: &str = "invoke";
+        pub const INVOKE_KIND: &str = "rpc";
+        pub struct Client<'a> { host: &'a clevis_plugin_sdk::HostContext }
+        impl<'a> Client<'a> {
+            pub fn new(host: &'a clevis_plugin_sdk::HostContext) -> Self { Self { host } }
+            pub fn discover(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, DISCOVER, payload)?;
+                Ok(reply)
+            }
+            pub fn describe(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, DESCRIBE, payload)?;
+                Ok(reply)
+            }
+            pub fn invoke(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, INVOKE, payload)?;
+                Ok(reply)
+            }
+        }
+    }
 }
 
 pub mod provides {
     pub mod agent_tools {
         pub const PATH: &str = "/agent/tools";
         pub const VERSION: u32 = 1;
-        pub const DESCRIPTION: &str = "Tool registry service for discovering schemas and executing allowlisted UI actions through agent-ui";
+        pub const DESCRIPTION: &str = "Tool registry service for discovering preset-scoped schemas, executing allowlisted UI and banana gateway actions, and reading audit events";
         pub const REGISTER: &str = "register";
         pub const REGISTER_KIND: &str = "rpc";
         pub const LIST: &str = "list";
         pub const LIST_KIND: &str = "rpc";
         pub const EXECUTE: &str = "execute";
         pub const EXECUTE_KIND: &str = "rpc";
+        pub const AUDIT: &str = "audit";
+        pub const AUDIT_KIND: &str = "rpc";
     }
 }

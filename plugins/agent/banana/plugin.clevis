@@ -1,6 +1,6 @@
 plugin agent-banana 0.1.0
 description Banana agent plugin owning the mascot state machine, flight animation, UI surface and page-operation events
-mount /agent/banana
+mount /ui/agent-banana
 state 1
 concurrency 1
 backend native
@@ -13,7 +13,7 @@ import /ui/bridge 1 optional {
   rpc remove(bytes) -> bytes
 }
 
-provide /agent/banana 1 {
+provide /ui/agent-banana 1 {
   description Banana service for status, runtime events, directed flight, cancellation and UI callbacks
   rpc status(bytes) -> bytes
   rpc event(bytes) -> bytes

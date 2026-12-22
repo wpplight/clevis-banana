@@ -308,11 +308,11 @@ impl Plugin for BananaPlugin {
     }
 
     fn invoke(&mut self, request: RpcRequest) -> Result<Vec<u8>, RpcError> {
-        if request.service != rpc::provides::agent_banana::PATH {
+        if request.service != rpc::provides::ui_agent_banana::PATH {
             return Err(RpcError::new("NOT_FOUND", "unknown agent-banana interface"));
         }
         match request.method.as_str() {
-            method if method == rpc::provides::agent_banana::STATUS => {
+            method if method == rpc::provides::ui_agent_banana::STATUS => {
                 let (respond_tx, respond_rx) = mpsc::sync_channel(1);
                 self.command_tx
                     .send(BananaCommand::Status(respond_tx))
@@ -323,7 +323,7 @@ impl Plugin for BananaPlugin {
                 serde_json::to_vec(&status)
                     .map_err(|error| RpcError::new("ENCODE", error.to_string()))
             }
-            method if method == rpc::provides::agent_banana::EVENT => {
+            method if method == rpc::provides::ui_agent_banana::EVENT => {
                 let event: AgentEvent = serde_json::from_slice(&request.payload)
                     .map_err(|error| RpcError::new("BAD_REQUEST", error.to_string()))?;
                 let (respond_tx, respond_rx) = mpsc::sync_channel(1);
@@ -337,7 +337,7 @@ impl Plugin for BananaPlugin {
                 serde_json::to_vec(&status)
                     .map_err(|error| RpcError::new("ENCODE", error.to_string()))
             }
-            method if method == rpc::provides::agent_banana::FLY_TO => {
+            method if method == rpc::provides::ui_agent_banana::FLY_TO => {
                 let input: FlyRequest = serde_json::from_slice(&request.payload)
                     .map_err(|error| RpcError::new("BAD_REQUEST", error.to_string()))?;
                 let (respond_tx, respond_rx) = mpsc::sync_channel(1);
@@ -351,7 +351,7 @@ impl Plugin for BananaPlugin {
                 serde_json::to_vec(&status)
                     .map_err(|error| RpcError::new("ENCODE", error.to_string()))
             }
-            method if method == rpc::provides::agent_banana::CANCEL => {
+            method if method == rpc::provides::ui_agent_banana::CANCEL => {
                 let (respond_tx, respond_rx) = mpsc::sync_channel(1);
                 self.command_tx
                     .send(BananaCommand::Cancel(respond_tx))
@@ -363,7 +363,7 @@ impl Plugin for BananaPlugin {
                 serde_json::to_vec(&status)
                     .map_err(|error| RpcError::new("ENCODE", error.to_string()))
             }
-            method if method == rpc::provides::agent_banana::UI_ACTION => {
+            method if method == rpc::provides::ui_agent_banana::UI_ACTION => {
                 let (respond_tx, respond_rx) = mpsc::sync_channel(1);
                 self.command_tx
                     .send(BananaCommand::UiAction(request.payload, respond_tx))
@@ -388,15 +388,50 @@ fn build_contribution(machine: &BananaMachine, last_error: Option<&str>) -> UiCo
     };
     let position = machine.position();
     let mut children = vec![
-        UiNode::Text {
-            id: "banana.mascot".into(),
-            text: format!("🍌 Banana @ {:.0},{:.0}", position.x, position.y),
-            style: UiTextStyle::Heading,
+        UiNode::Row {
+            id: "banana.header".into(),
+            gap: Some(2),
+            children: vec![
+                UiNode::Text {
+                    id: "banana.mascot".into(),
+                    text: format!("🍌 Banana @ {:.0},{:.0}", position.x, position.y),
+                    style: UiTextStyle::Heading,
+                },
+                UiNode::Badge { id: "banana.state".into(), text: state.into(), tone },
+                UiNode::Spacer {
+                    id: "banana.header.spacer".into(),
+                    size: None,
+                    grow: true,
+                },
+            ],
         },
-        UiNode::Badge { id: "banana.state".into(), text: state.into(), tone },
-        UiNode::KeyValue { id: "banana.position".into(), label: "Position".into(), value: format!("{:.0}, {:.0}", position.x, position.y), tone: UiTone::Neutral },
-        UiNode::KeyValue { id: "banana.thought".into(), label: "Thought".into(), value: if machine.thought().is_empty() { "—".into() } else { machine.thought().into() }, tone: UiTone::Neutral },
-        UiNode::Text { id: "banana.hint".into(), text: "Position updates are produced by Banana's tween and pushed through /ui/bridge; /ui/render/r-gpui only renders the declarative surface.".into(), style: UiTextStyle::Small },
+        UiNode::Grid {
+            id: "banana.facts".into(),
+            columns: 2,
+            children: vec![
+                UiNode::KeyValue {
+                    id: "banana.position".into(),
+                    label: "Position".into(),
+                    value: format!("{:.0}, {:.0}", position.x, position.y),
+                    tone: UiTone::Neutral,
+                },
+                UiNode::KeyValue {
+                    id: "banana.thought".into(),
+                    label: "Thought".into(),
+                    value: if machine.thought().is_empty() {
+                        "—".into()
+                    } else {
+                        machine.thought().into()
+                    },
+                    tone: UiTone::Neutral,
+                },
+            ],
+        },
+        UiNode::Text {
+            id: "banana.hint".into(),
+            text: "Position updates are produced by Banana's tween and pushed through /ui/bridge; /ui/render/r-gpui only renders the declarative surface.".into(),
+            style: UiTextStyle::Small,
+        },
     ];
     if let Some(error) = last_error {
         children.push(UiNode::Text {
@@ -405,6 +440,11 @@ fn build_contribution(machine: &BananaMachine, last_error: Option<&str>) -> UiCo
             style: UiTextStyle::Strong,
         });
     }
+    children.push(UiNode::Spacer {
+        id: "banana.footer.spacer".into(),
+        size: None,
+        grow: true,
+    });
     children.push(UiNode::Row {
         id: "banana.actions".into(),
         gap: Some(2),
@@ -435,17 +475,17 @@ fn build_contribution(machine: &BananaMachine, last_error: Option<&str>) -> UiCo
         protocol: UI_PROTOCOL_VERSION,
         surface_id: SURFACE_ID.into(),
         title: Some("Banana Agent".into()),
-        window: "home".into(),
-        slot: UiSlot::Right,
+        window: "settings".into(),
+        slot: UiSlot::Center,
         order: 10,
         root: UiNode::Panel {
             id: "banana.root".into(),
-            title: Some("BANANA // AGENT PLUGIN".into()),
-            tone: Some(UiTone::Neutral),
-            grow: false,
+            title: Some("BANANA // SETTINGS PAGE".into()),
+            tone: None,
+            grow: true,
             children: vec![UiNode::Column {
                 id: "banana.body".into(),
-                gap: Some(2),
+                gap: Some(3),
                 children,
             }],
         },
@@ -489,5 +529,25 @@ mod tests {
         let rendered = serde_json::to_string(&contribution).unwrap();
         assert!(rendered.contains("600"));
         assert!(rendered.contains("/ui/bridge") || rendered.contains("Position updates"));
+    }
+
+    #[test]
+    fn banana_surface_uses_settings_page_full_width_layout() {
+        let contribution = build_contribution(&BananaMachine::default(), None);
+        assert_eq!(contribution.window, "settings");
+        assert_eq!(contribution.slot, UiSlot::Center);
+        let UiNode::Panel { grow, children, .. } = &contribution.root else {
+            panic!("Banana root should be a panel");
+        };
+        assert!(*grow);
+        let UiNode::Column { children, .. } = &children[0] else {
+            panic!("Banana panel should contain a body column");
+        };
+        assert!(children
+            .iter()
+            .any(|child| matches!(child, UiNode::Grid { columns: 2, .. })));
+        assert!(children
+            .iter()
+            .any(|child| matches!(child, UiNode::Spacer { grow: true, .. })));
     }
 }

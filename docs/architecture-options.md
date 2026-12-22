@@ -2,6 +2,8 @@
 
 状态：用户已确认方案 C（六插件完整能力面），并确认 Banana 直接接入 `/ui/bridge` 与 `/ui/render/r-gpui`。本文保留调研与方案比较过程。
 
+> 后续实现说明：`/ui/bridge` 将动作回调固定路由到 `/ui/<owner>`，因此 Banana 最终挂载为 `/ui/agent-banana`（plugin id 仍为 `agent-banana`），其余五个插件保持 `/agent/**`；下文的 `/agent/banana` 是早期方案记录。
+
 ## 1. 调研基线
 
 ### dsh
@@ -30,7 +32,7 @@
 
 ### Clevis
 
-基线 `e6ed9b8e1b92614d8f170f479a58efd96d02fe3f`：ABI v6、HostApi v8、RPC v1、control protocol v1。
+基线 `b17a81844395ed7f1570961c0e8c5ad0b690df0e`：ABI v6、HostApi v8、RPC v1、control protocol v1。
 
 - 插件根必须有 `plugin.clevis`；插件与 import/provide 的 `description` 必填。
 - 跨插件只通过 manifest import/provide 与序列化 RPC 协作，不直接链接具体插件实现。

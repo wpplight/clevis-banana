@@ -4,6 +4,7 @@
 
 mod context;
 mod events;
+mod gateway;
 mod geometry;
 mod model;
 mod runtime;
@@ -11,6 +12,7 @@ mod tools;
 
 pub use context::*;
 pub use events::*;
+pub use gateway::*;
 pub use geometry::{Point, Rect};
 pub use model::*;
 pub use runtime::*;

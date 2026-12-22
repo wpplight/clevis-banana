@@ -21,7 +21,7 @@ impl RuntimePlugin {
         let context = rpc::imports::agent_context::Client::new(&self.host);
         let model = rpc::imports::agent_model::Client::new(&self.host);
         let tools = rpc::imports::agent_tools::Client::new(&self.host);
-        let banana = rpc::imports::agent_banana::Client::new(&self.host);
+        let banana = rpc::imports::ui_agent_banana::Client::new(&self.host);
 
         let append_user = ContextAppendRequest {
             session_id: request.session_id.clone(),
