@@ -96,9 +96,17 @@ impl ProviderLlmAdapter {
         }
         let elements = serde_json::to_string(&request.elements).unwrap_or_else(|_| "[]".into());
         let tools = serde_json::to_string(&request.tools).unwrap_or_else(|_| "[]".into());
+        let scope = match &request.session_id {
+            Some(session_id) => format!(
+                "\n\nSession: {}\nPreset: {}",
+                session_id,
+                request.preset.as_str()
+            ),
+            None => String::new(),
+        };
         messages.push(ChatMessage::user(format!(
-            "Goal: {}\n\nUI elements (JSON):\n{}\n\nAvailable tools (JSON):\n{}\n\nReturn only the JSON object matching the banana_plan schema.",
-            request.goal, elements, tools
+            "Goal: {}\n\nUI elements (JSON):\n{}\n\nAvailable tools (JSON):\n{}{}\n\nReturn only the JSON object matching the banana_plan schema.",
+            request.goal, elements, tools, scope
         )));
         let tool_definitions = request
             .tools
@@ -122,6 +130,8 @@ impl ProviderLlmAdapter {
                 strict: None,
                 description: Some("Typed Banana plan response".into()),
             }),
+            session_id: request.session_id.clone(),
+            preset: Some(request.preset),
             ..ChatRequest::default()
         })
     }
@@ -337,6 +347,11 @@ mod tests {
                 sequence: 1,
                 role: ContextRole::User,
                 content: "earlier".into(),
+                preset: None,
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+                is_error: None,
             }],
             elements: vec![agent_contracts::UiElement {
                 id: "banana.button".into(),
@@ -351,9 +366,13 @@ mod tests {
                 input_schema: json!({"type": "object"}),
                 risk: agent_contracts::ToolRisk::Navigate,
             }],
+            session_id: Some("demo".into()),
+            preset: agent_contracts::AgentPreset::Banana,
         };
         let chat = adapter.build_chat_request(&request).unwrap();
         assert_eq!(chat.model.as_deref(), Some("test-model"));
+        assert_eq!(chat.session_id.as_deref(), Some("demo"));
+        assert_eq!(chat.preset, Some(agent_contracts::AgentPreset::Banana));
         assert_eq!(chat.tools.len(), 1);
         assert_eq!(chat.tools[0].name, "click");
         match chat.response_format.as_ref().unwrap() {
@@ -370,6 +389,14 @@ mod tests {
             .as_deref()
             .map(|content| content.contains("banana.button"))
             .unwrap_or(false)));
+        let final_prompt = chat
+            .messages
+            .last()
+            .and_then(|message| message.content.as_deref())
+            .unwrap();
+        assert!(final_prompt.contains("Session: demo"));
+        assert!(final_prompt.contains("Preset: banana"));
+        assert!(final_prompt.contains("banana_plan schema"));
     }
 
     #[test]

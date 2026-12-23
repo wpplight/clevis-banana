@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use agent_contracts::{
-    ContextAppendOnceRequest, ContextAppendRequest, ContextClearRequest, ContextCompactRequest,
-    ContextHistoryRequest, ContextRole,
+    AgentPreset, ContextAppendOnceRequest, ContextAppendRequest, ContextClearRequest,
+    ContextCompactRequest, ContextHistoryRequest, ContextRole, ContextToolCall,
 };
 use serde_json::json;
 
@@ -123,6 +123,11 @@ fn append(
             session_id: session_id.into(),
             role,
             content: content.into(),
+            preset: None,
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            is_error: None,
         })
         .unwrap()
 }
@@ -153,6 +158,11 @@ fn append_once(
             request_id: request_id.into(),
             role,
             content: content.into(),
+            preset: None,
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            is_error: None,
         })
         .unwrap()
 }
@@ -285,6 +295,11 @@ fn append_once_deduplicates_across_reload_and_rejects_conflicts() {
         request_id: "req-1".into(),
         role: ContextRole::User,
         content: "different".into(),
+        preset: None,
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+        is_error: None,
     });
     assert!(matches!(
         conflict,
@@ -295,6 +310,11 @@ fn append_once_deduplicates_across_reload_and_rejects_conflicts() {
         request_id: "req-1".into(),
         role: ContextRole::Assistant,
         content: "hello".into(),
+        preset: None,
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+        is_error: None,
     });
     assert!(matches!(
         conflict_role,
@@ -582,6 +602,11 @@ fn imports_legacy_and_v2_snapshots_idempotently_and_rejects_conflicts() {
         session_id: "s9".into(),
         role: ContextRole::Assistant,
         content: "from v2 snapshot".into(),
+        preset: None,
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+        is_error: None,
     });
     let snapshot = serde_json::to_vec(&source.snapshot()).unwrap();
     let target = PersistentContext::with_default_policy(MockStorage::default());
@@ -693,7 +718,12 @@ fn rejects_corrupt_and_unsupported_session_records() {
         context.append(ContextAppendRequest {
             session_id: "s1".into(),
             role: ContextRole::User,
-            content: "x".into()
+            content: "x".into(),
+            preset: None,
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            is_error: None,
         }),
         Err(ContextError::CorruptState(_))
     ));
@@ -795,6 +825,11 @@ fn reports_storage_failures_without_partial_writes() {
             session_id: "s1".into(),
             role: ContextRole::Assistant,
             content: "not persisted".into(),
+            preset: None,
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            is_error: None,
         }),
         Err(ContextError::Storage(_))
     ));
@@ -845,7 +880,12 @@ fn validates_requests_and_policies() {
         context.append(ContextAppendRequest {
             session_id: " ".into(),
             role: ContextRole::User,
-            content: "x".into()
+            content: "x".into(),
+            preset: None,
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            is_error: None,
         }),
         Err(ContextError::InvalidRequest(_))
     ));
@@ -867,7 +907,12 @@ fn validates_requests_and_policies() {
             session_id: "s1".into(),
             request_id: "".into(),
             role: ContextRole::User,
-            content: "x".into()
+            content: "x".into(),
+            preset: None,
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            is_error: None,
         }),
         Err(ContextError::InvalidRequest(_))
     ));
@@ -880,16 +925,31 @@ fn snapshot_restore_round_trips_and_migrates_legacy_value() {
         session_id: "s1".into(),
         role: ContextRole::User,
         content: "hello".into(),
+        preset: None,
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+        is_error: None,
     });
     store.append(ContextAppendRequest {
         session_id: "s1".into(),
         role: ContextRole::Assistant,
         content: "hi".into(),
+        preset: None,
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+        is_error: None,
     });
     store.append(ContextAppendRequest {
         session_id: "s2".into(),
         role: ContextRole::User,
         content: "second".into(),
+        preset: None,
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+        is_error: None,
     });
     let snapshot = store.snapshot();
     assert_eq!(snapshot["format_version"], 2);
@@ -941,6 +1001,11 @@ fn concurrent_appends_are_serialized_and_persisted() {
                         session_id: "shared".into(),
                         role: ContextRole::User,
                         content: format!("w{worker}-{item}"),
+                        preset: None,
+                        name: None,
+                        tool_call_id: None,
+                        tool_calls: None,
+                        is_error: None,
                     })
                     .unwrap();
                 assert!(response.sequence >= 1);
@@ -974,6 +1039,11 @@ fn concurrent_append_once_is_idempotent() {
                     request_id: "same-request".into(),
                     role: ContextRole::User,
                     content: "only once".into(),
+                    preset: None,
+                    name: None,
+                    tool_call_id: None,
+                    tool_calls: None,
+                    is_error: None,
                 })
                 .unwrap()
         }));
@@ -1001,11 +1071,21 @@ fn small_sessions_keep_default_store_behavior() {
         session_id: "s1".into(),
         role: ContextRole::User,
         content: "hello".into(),
+        preset: None,
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+        is_error: None,
     });
     store.append(ContextAppendRequest {
         session_id: "s1".into(),
         role: ContextRole::Assistant,
         content: "hi".into(),
+        preset: None,
+        name: None,
+        tool_call_id: None,
+        tool_calls: None,
+        is_error: None,
     });
     let limited = store.history(ContextHistoryRequest {
         session_id: "s1".into(),
@@ -1024,4 +1104,158 @@ fn small_sessions_keep_default_store_behavior() {
             .len(),
         2
     );
+}
+
+#[test]
+fn entry_metadata_round_trips_through_storage_and_compaction() {
+    let storage = MockStorage::default();
+    let context = PersistentContext::new(storage.clone(), policy(4, 100_000, 2)).unwrap();
+    context
+        .append(ContextAppendRequest {
+            session_id: "s1".into(),
+            role: ContextRole::Assistant,
+            content: String::new(),
+            preset: Some(AgentPreset::Banana),
+            name: Some("assistant".into()),
+            tool_call_id: None,
+            tool_calls: Some(vec![ContextToolCall {
+                id: "call_1".into(),
+                name: "click".into(),
+                arguments: json!({"target": "banana.button"}),
+            }]),
+            is_error: None,
+        })
+        .unwrap();
+    context
+        .append_once(ContextAppendOnceRequest {
+            session_id: "s1".into(),
+            request_id: "tool-result-1".into(),
+            role: ContextRole::Tool,
+            content: "{\"ok\":true}".into(),
+            preset: Some(AgentPreset::Banana),
+            name: Some("click".into()),
+            tool_call_id: Some("call_1".into()),
+            tool_calls: None,
+            is_error: Some(false),
+        })
+        .unwrap();
+
+    drop(context);
+    let reloaded = PersistentContext::new(storage.clone(), policy(4, 100_000, 2)).unwrap();
+    let restored = history(&reloaded, "s1", None);
+    assert_eq!(restored.entries.len(), 2);
+    let assistant = &restored.entries[0];
+    assert_eq!(assistant.preset, Some(AgentPreset::Banana));
+    assert_eq!(assistant.name.as_deref(), Some("assistant"));
+    assert_eq!(assistant.tool_call_id, None);
+    let tool_calls = assistant.tool_calls.as_ref().expect("tool calls persisted");
+    assert_eq!(tool_calls.len(), 1);
+    assert_eq!(tool_calls[0].id, "call_1");
+    assert_eq!(tool_calls[0].name, "click");
+    assert_eq!(tool_calls[0].arguments["target"], "banana.button");
+    assert_eq!(assistant.is_error, None);
+    let tool = &restored.entries[1];
+    assert_eq!(tool.preset, Some(AgentPreset::Banana));
+    assert_eq!(tool.name.as_deref(), Some("click"));
+    assert_eq!(tool.tool_call_id.as_deref(), Some("call_1"));
+    assert_eq!(tool.tool_calls, None);
+    assert_eq!(tool.is_error, Some(false));
+
+    // Compaction may cover older entries, but retained entries keep their metadata.
+    append(&reloaded, "s1", ContextRole::User, "later message 3");
+    reloaded
+        .append(ContextAppendRequest {
+            session_id: "s1".into(),
+            role: ContextRole::User,
+            content: "later message 4".into(),
+            preset: Some(AgentPreset::Normal),
+            name: Some("kept".into()),
+            tool_call_id: Some("call_kept".into()),
+            tool_calls: None,
+            is_error: Some(true),
+        })
+        .unwrap();
+    append(&reloaded, "s1", ContextRole::User, "later message 5");
+    let compacted = history(&reloaded, "s1", None);
+    assert_eq!(compacted.entries.len(), 3);
+    let summary_entry = &compacted.entries[0];
+    assert_eq!(summary_entry.role, ContextRole::System);
+    assert_eq!(summary_entry.sequence, 3);
+    assert_eq!(summary_entry.preset, None);
+    assert_eq!(summary_entry.tool_calls, None);
+    let retained = &compacted.entries[1];
+    assert_eq!(retained.sequence, 4);
+    assert_eq!(retained.content, "later message 4");
+    assert_eq!(retained.preset, Some(AgentPreset::Normal));
+    assert_eq!(retained.name.as_deref(), Some("kept"));
+    assert_eq!(retained.tool_call_id.as_deref(), Some("call_kept"));
+    assert_eq!(retained.is_error, Some(true));
+    assert!(compacted.summary.is_some());
+}
+
+#[test]
+fn context_store_preserves_metadata_across_snapshot_restore() {
+    let mut store = ContextStore::default();
+    store.append(ContextAppendRequest {
+        session_id: "s1".into(),
+        role: ContextRole::Assistant,
+        content: "calling".into(),
+        preset: Some(AgentPreset::Banana),
+        name: Some("assistant".into()),
+        tool_call_id: None,
+        tool_calls: Some(vec![ContextToolCall {
+            id: "call_1".into(),
+            name: "click".into(),
+            arguments: json!({"target": "banana.button"}),
+        }]),
+        is_error: None,
+    });
+    let restored = ContextStore::restore(store.snapshot()).unwrap();
+    let entries = restored
+        .history(ContextHistoryRequest {
+            session_id: "s1".into(),
+            limit: None,
+        })
+        .entries;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].preset, Some(AgentPreset::Banana));
+    assert_eq!(entries[0].name.as_deref(), Some("assistant"));
+    let tool_calls = entries[0].tool_calls.as_ref().unwrap();
+    assert_eq!(tool_calls[0].id, "call_1");
+    assert_eq!(tool_calls[0].arguments["target"], "banana.button");
+}
+
+#[test]
+fn legacy_session_record_json_without_metadata_deserializes() {
+    let storage = MockStorage::default();
+    let legacy_record = json!({
+        "format_version": 2,
+        "session_id": "s1",
+        "revision": 1,
+        "next_sequence": 2,
+        "entries": [
+            {"session_id": "s1", "sequence": 1, "role": "user", "content": "old entry"}
+        ],
+        "summary": null,
+        "idempotency": []
+    });
+    storage.put_raw(
+        &session_state_key("s1"),
+        &serde_json::to_vec(&legacy_record).unwrap(),
+    );
+    let context = PersistentContext::with_default_policy(storage.clone());
+    let entries = history(&context, "s1", None).entries;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].content, "old entry");
+    assert_eq!(entries[0].preset, None);
+    assert_eq!(entries[0].name, None);
+    assert_eq!(entries[0].tool_call_id, None);
+    assert_eq!(entries[0].tool_calls, None);
+    assert_eq!(entries[0].is_error, None);
+
+    let next = append(&context, "s1", ContextRole::Assistant, "new entry");
+    assert_eq!(next.sequence, 2);
+    let entries = history(&context, "s1", None).entries;
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[1].content, "new entry");
 }

@@ -36,4 +36,10 @@ else
   echo "Clevis host artifacts not found under $CLEVIS_REPO; skipped context host e2e" >&2
 fi
 
+if [ -x "$CLEVIS_REPO/target/release/clevis-host" ] && [ -x "$CLEVIS_REPO/target/release/clevis" ] && [ -x "$ROOT/scripts/e2e-runtime.sh" ]; then
+  "$ROOT/scripts/e2e-runtime.sh"
+else
+  echo "Clevis host artifacts or scripts/e2e-runtime.sh not available; skipped runtime host e2e" >&2
+fi
+
 echo "verify: ok"

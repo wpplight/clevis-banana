@@ -1,6 +1,9 @@
 use std::collections::HashSet;
 
-use agent_contracts::{ContextEntry, ContextHistoryResponse, ContextRole};
+use agent_contracts::{
+    AgentPreset, ContextAppendOnceRequest, ContextAppendRequest, ContextEntry,
+    ContextHistoryResponse, ContextRole, ContextToolCall,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::compaction::{CompactionPolicy, StoredSummary};
@@ -10,6 +13,38 @@ pub const MAX_SESSION_ID_BYTES: usize = 256;
 pub const MAX_REQUEST_ID_BYTES: usize = 256;
 pub(crate) const MAX_IDEMPOTENCY_RECEIPTS: usize = 128;
 pub(crate) const RECORD_FORMAT_VERSION: u32 = 2;
+
+/// Optional structured metadata carried alongside one appended context entry.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct EntryMetadata {
+    pub preset: Option<AgentPreset>,
+    pub name: Option<String>,
+    pub tool_call_id: Option<String>,
+    pub tool_calls: Option<Vec<ContextToolCall>>,
+    pub is_error: Option<bool>,
+}
+
+impl EntryMetadata {
+    pub(crate) fn from_append_request(request: &ContextAppendRequest) -> Self {
+        Self {
+            preset: request.preset,
+            name: request.name.clone(),
+            tool_call_id: request.tool_call_id.clone(),
+            tool_calls: request.tool_calls.clone(),
+            is_error: request.is_error,
+        }
+    }
+
+    pub(crate) fn from_append_once_request(request: &ContextAppendOnceRequest) -> Self {
+        Self {
+            preset: request.preset,
+            name: request.name.clone(),
+            tool_call_id: request.tool_call_id.clone(),
+            tool_calls: request.tool_calls.clone(),
+            is_error: request.is_error,
+        }
+    }
+}
 
 pub fn validate_session_id(session_id: &str) -> Result<(), ContextError> {
     if session_id.trim().is_empty() {
@@ -108,15 +143,17 @@ impl SessionState {
         &mut self,
         role: ContextRole,
         content: String,
+        metadata: EntryMetadata,
         policy: &CompactionPolicy,
     ) -> AppendOutcome {
-        self.append_raw(role, content, policy)
+        self.append_raw(role, content, metadata, policy)
     }
 
     fn append_raw(
         &mut self,
         role: ContextRole,
         content: String,
+        metadata: EntryMetadata,
         policy: &CompactionPolicy,
     ) -> AppendOutcome {
         let sequence = self.next_sequence;
@@ -127,6 +164,11 @@ impl SessionState {
             sequence,
             role,
             content,
+            preset: metadata.preset,
+            name: metadata.name,
+            tool_call_id: metadata.tool_call_id,
+            tool_calls: metadata.tool_calls,
+            is_error: metadata.is_error,
         });
 
         let compacted = if policy.should_compact(&self.entries) {
@@ -149,6 +191,7 @@ impl SessionState {
         request_id: &str,
         role: ContextRole,
         content: &str,
+        metadata: EntryMetadata,
         policy: &CompactionPolicy,
     ) -> Result<AppendOnceOutcome, ContextError> {
         validate_request_id(request_id)?;
@@ -173,7 +216,7 @@ impl SessionState {
             )));
         }
 
-        let outcome = self.append_raw(role, content.to_string(), policy);
+        let outcome = self.append_raw(role, content.to_string(), metadata, policy);
         self.idempotency.push(IdempotencyReceipt {
             request_id: request_id.to_string(),
             sequence: outcome.sequence,
@@ -201,6 +244,11 @@ impl SessionState {
                 sequence: summary.covered_through_sequence,
                 role: ContextRole::System,
                 content: summary.render(&self.session_id),
+                preset: None,
+                name: None,
+                tool_call_id: None,
+                tool_calls: None,
+                is_error: None,
             });
         }
         entries.extend(self.entries.iter().cloned());

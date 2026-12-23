@@ -12,17 +12,18 @@ Banana UI is a declarative contributor to the existing `/ui/bridge`; `/ui/render
 | model | `/agent/model` | Provider registry, OpenAI-compatible/OpenAI Responses/Anthropic/Gemini adapters, typed completion, chat run/stream, model discovery and optional persistent outbound egress redaction |
 | ui | `/agent/ui` | Provider-neutral UI automation adapter and semantic snapshots |
 | tools | `/agent/tools` | Closed tool registry with preset/session scope, schema validation, allowlist/confirmation, audit and ClevisGateway port |
-| runtime | `/agent/runtime` | Thin per-turn orchestration and event dispatch |
+| runtime | `/agent/runtime` | Synchronous multi-turn Agent loop over context/model/tools with session/preset scope, confirmation pause/resume, structured status, cooperative cancellation and Banana events |
 | banana | `/ui/agent-banana` | Mascot state, tween, declarative surface and UI actions (plugin id `agent-banana`) |
 
 Dependency flow:
 
 ```text
 /agent/tools -> /agent/ui -> /ui/render/r-gpui
-/agent/runtime -> /agent/tools
-/agent/context --------------> /agent/runtime
+/agent/runtime -> /agent/context (append/history)
+/agent/runtime -> /agent/model (complete/run)
+/agent/runtime -> /agent/tools (list/execute)
+/agent/runtime -> /ui/agent-banana (event)
 /agent/context -> /common/storage -> /system/nexusdb/record
-/agent/model ----------------> /agent/runtime
 /agent/tools . . . . . . . . > /common/clevis-gateway (optional, banana preset only; upstream provider pending)
 /ui/agent-banana -> /ui/bridge -> /ui/render/r-gpui
 ```
@@ -31,7 +32,8 @@ Dependency flow:
 
 - Six Clevis manifests and generated RPC v1 bindings under `plugins/agent/*`.
 - Shared serializable contracts in `crates/agent-contracts`.
-- Persistent `/agent/context` history through `/common/storage` under its own mount path `/agent/context`, with per-session records, legacy host-state migration, idempotent append and deterministic extractive compaction.
+- Real `/agent/runtime` multi-turn Agent loop: `run` validates scope/budget, replays session history, loops `/agent/model run` (`ChatRequest` with native tool calls) → `/agent/tools execute` → context entries, pauses on `CONFIRMATION_REQUIRED` without auto-confirming, resumes pending calls with `resume=true, confirmed=true`, and returns structured `RunResponse` statuses (`completed`, `awaiting_confirmation`, `denied`, `error`, `max_steps`, `timeout`, `cancelled`). `status` reports `mode: agent_loop`, config budget and last goal; `cancel` cooperatively flags active runs. Preset/session scope is forwarded to tools (only `session_id == "banana-singleton"` may request `preset: banana`), events carry `session_id`/`preset`, and context entries persist optional tool-call/error metadata.
+- Persistent `/agent/context` history through `/common/storage` under its own mount path `/agent/context`, with per-session records, legacy host-state migration, idempotent append, entry metadata and deterministic extractive compaction.
 - Real `/agent/tools` pipeline: closed tool catalog, JSON schema validation, `normal`/`banana` preset scope filtering, allowlist/confirmation policy, stable error codes, timeout/cancel checks and bounded persistent audit (`/agent/tools audit`).
 - Real model provider layer in `crates/agent-model`: OpenAI-compatible Chat Completions, OpenAI Responses, Anthropic Messages and Google Gemini adapters, config/env API keys, blocking run/stream, retry/timeout/cancellation, structured output and tool calls. Empty plugin config still defaults to the deterministic `MockProvider`.
 - Bounded model discovery (`/agent/model discover`) with OpenAI/Anthropic/Gemini/Responses model-list probing, pagination, offline capability catalog, unified capability metadata, manual overrides and secret redaction; provider routes can load without a selected model and discover first.
@@ -79,6 +81,12 @@ Real-host context verification (loads `/system/nexusdb`, `/common/storage` and `
 ./scripts/verify-context.sh
 ```
 
+Runtime end-to-end verification (real Clevis host + mock HTTP model provider; covers multi-turn tool calls, confirmation pause/resume, preset filtering, session isolation, provider retry, timeout, cancellation and history persistence across restart; no real external LLM API):
+
+```bash
+./scripts/e2e-runtime.sh
+```
+
 ## Running in Clevis
 
 Install each `plugin.clevis` plus matching `.so` under `<plugin_dir>/agent/<name>/`. The host must also load `/system/nexusdb` and `plugins/common/storage` (providing `/common/storage`) before `agent-context` can persist (and before `agent-model` can persist its egress hash registry when egress is enabled). `/agent/context` uses manifest state schema 3; legacy host-state schemas 1 and 2 are staged through `migrate_state` and moved into `/common/storage`. Grant the declared imports, for example:
@@ -102,7 +110,12 @@ Reload the plugins after granting, then run:
 ```bash
 clevis call /agent/runtime run --socket <authenticated-control.sock> \
   --payload '{"session_id":"demo","goal":"click banana.button","confirmed":false}'
+clevis call /agent/runtime status --socket <authenticated-control.sock>
+clevis call /agent/runtime cancel --socket <authenticated-control.sock> \
+  --payload '{"session_id":"demo"}'
 ```
+
+`RunResponse` reports `status` (`completed|awaiting_confirmation|denied|error|max_steps|timeout|cancelled`), `preset`, `answer`, `steps`, `pending_confirmation`, `error { code, message, tool, retryable }` and `resumable` alongside `session_id`/`goal`/`rationale`/`actions`/`events`. `awaiting_confirmation` leaves the tool call pending without writing a result or auto-confirming; resume on the same session with `--payload '{"session_id":"demo","resume":true,"confirmed":true}'` (goal may be empty). Only `session_id == "banana-singleton"` may request `preset: banana`; other sessions are denied with `TOOL_NOT_ALLOWED`. Default budget is 8 model steps and 120000 ms, overridable by plugin config or per-request fields.
 
 The Banana surface appears in the existing GPUI renderer's settings page: click the gear orb in the bottom-left corner to open the management page, where `banana.panel` renders in the center slot and grows into the available main area. Banana's worker thread advances the tween and publishes updated position/state through the bridge; it does not create a window or renderer.
 
@@ -119,7 +132,7 @@ It needs an X11 `DISPLAY`; artifacts land in `artifacts/settings-page/`.
 
 ## Safety model
 
-The model returns typed data, not code. The closed tool catalog is `list/click/type/scroll/drag/screenshot` for `normal` sessions; only the `banana` preset (the desktop Banana singleton session) additionally sees `clevis.discover`, `clevis.describe` and `clevis.invoke`. UI targets must validate against the latest snapshot and match the `banana.`/`demo.` allowlist. Typing and risky click IDs require `confirmed=true`; `clevis.invoke` always requires `confirmed=true` plus Clevis grant approval enforced by the controlled gateway and is audited. Read-only discover/describe execute within the same pipeline. There is no shell tool or arbitrary script evaluation. Native Clevis plugins remain trusted in-process code; this policy is an application boundary, not a sandbox.
+The model returns typed data or closed tool calls, not code. The closed tool catalog is `list/click/type/scroll/drag/screenshot` for `normal` sessions; only the `banana` preset additionally sees `clevis.discover`, `clevis.describe` and `clevis.invoke`, and runtime accepts `preset: banana` only for `session_id == "banana-singleton"` (desktop singleton registration is not implemented yet). Runtime forwards `session_id`/`preset` to every tool list/execute call; a normal session asking for `clevis.*` gets `TOOL_NOT_ALLOWED` and runtime status `denied`. UI targets must validate against the latest snapshot and match the `banana.`/`demo.` allowlist. Typing and risky click IDs require `confirmed=true`; on `CONFIRMATION_REQUIRED` runtime pauses with `awaiting_confirmation` instead of auto-confirming and resumes only when the caller explicitly sends `resume=true, confirmed=true`; denials are never bypassed by confirmation. `clevis.invoke` always requires `confirmed=true` plus Clevis grant approval enforced by the controlled gateway and is audited. Read-only discover/describe execute within the same pipeline and still fail with `GATEWAY_UNAVAILABLE` while no controlled gateway provider exists. Cancellation and timeouts are cooperative between blocking calls. There is no shell tool or arbitrary script evaluation. Native Clevis plugins remain trusted in-process code; this policy is an application boundary, not a sandbox.
 
 ## Documentation
 
@@ -140,4 +153,10 @@ The model returns typed data, not code. The closed tool catalog is `list/click/t
 
 ## Status
 
-First prototype: `/agent/model` ships a real provider layer alongside the deterministic `MockProvider` (empty plugin config still defaults to the mock). Real providers are configured with JSON (`api_key_env` or `api_key`, never hardcoded) and support OpenAI-compatible Chat Completions, OpenAI Responses, Anthropic Messages and Google Gemini over blocking HTTP with SSE streaming, retry/timeout/cancellation, usage/error mapping, structured output and tool calls; `/agent/model discover` performs bounded model-list probing (no inference calls), merges list fields with an offline capability catalog, supports manual capability overrides, marks unknown capabilities explicitly, and redacts API keys and sensitive headers from errors and responses. The optional egress gateway redacts outbound JSON request bodies before HTTP send, derives deterministic placeholders scoped by policy fingerprint and session, and persists only salted digests/placeholder metadata through `/common/storage` at path `/agent/model`; it does not rehydrate placeholders or rewrite local history. No API key is stored in the repository. The UI side has a real r-gpui `/agent/ui` adapter for elements/click/screenshot with memory adapter for tests/fallback, a real `/agent/tools` registry/policy/audit pipeline with `normal`/`banana` preset scoping, and durable per-session `/agent/context` history through `/common/storage` with deterministic extractive compaction. r-gpui v1 has no type/scroll/drag/bounds RPC; those operations validate targets and return explicit `UNSUPPORTED` errors until the upstream control protocol exposes them. The banana-only `clevis.discover`/`describe`/`invoke` tools are defined and scoped, but return `GATEWAY_UNAVAILABLE` until a controlled `/common/clevis-gateway` (or host gateway capability) is provided upstream. Multimodal inputs, runtime/desktop session preset wiring, approval/audit hardening and cross-process isolation are follow-up work.
+`/agent/model` ships a real provider layer alongside the deterministic `MockProvider` (empty plugin config still defaults to the mock). Real providers are configured with JSON (`api_key_env` or `api_key`, never hardcoded) and support OpenAI-compatible Chat Completions, OpenAI Responses, Anthropic Messages and Google Gemini over blocking HTTP with SSE streaming, retry/timeout/cancellation, usage/error mapping, structured output and tool calls; `/agent/model discover` performs bounded model-list probing (no inference calls), merges list fields with an offline capability catalog, supports manual capability overrides, marks unknown capabilities explicitly, and redacts API keys and sensitive headers from errors and responses. The optional egress gateway redacts outbound JSON request bodies before HTTP send, derives deterministic placeholders scoped by policy fingerprint and session, and persists only salted digests/placeholder metadata through `/common/storage` at path `/agent/model`; it does not rehydrate placeholders or rewrite local history. No API key is stored in the repository.
+
+`/agent/runtime` now runs a real synchronous multi-turn Agent loop (`run`/`status`/`cancel`) over `/agent/context`, `/agent/model run` (native `ChatRequest`/`tool_calls`; typed `complete` Plan contract retained for compatibility), `/agent/tools` and `/ui/agent-banana`. It propagates `session_id`/`preset` scope, enforces the fixed `banana-singleton` preset rule, pauses on confirmation without auto-confirming and resumes pending calls, returns structured statuses/errors (`completed`, `awaiting_confirmation`, `denied`, `error`, `max_steps`, `timeout`, `cancelled`) with `resumable`, persists tool-call/error/preset metadata in context entries, scopes events with `session_id`/`preset`, and shares a process-local active-run/cancel registry (`concurrency 2`; same-session concurrent runs return `CONFLICT`). `scripts/e2e-runtime.sh` exercises it on a real Clevis host with a mock HTTP model provider.
+
+The UI side has a real r-gpui `/agent/ui` adapter for elements/click/screenshot with memory adapter for tests/fallback, a real `/agent/tools` registry/policy/audit pipeline with `normal`/`banana` preset scoping, and durable per-session `/agent/context` history through `/common/storage` with deterministic extractive compaction. r-gpui v1 has no type/scroll/drag/bounds RPC; those operations validate targets and return explicit `UNSUPPORTED` errors (`type_text` work is tracked separately, not implemented here). The banana-only `clevis.discover`/`describe`/`invoke` tools are defined and scoped, but return `GATEWAY_UNAVAILABLE` until a controlled `/common/clevis-gateway` (or host gateway capability) is provided upstream.
+
+Remaining limits: no real desktop Banana singleton session registration/workspace/session-management UI (the `banana-singleton` id is a fixed convention); no real `ClevisGateway` implementation; runtime is synchronous and non-streaming; cancellation/timeout is cooperative between blocking calls and cannot preempt an in-flight synchronous HTTP or tool call; context is the only session-history persistence (runtime keeps no extra state); no real external LLM API is called by repository e2e tests (mock HTTP only); same-session concurrent runs conflict and there is no cross-process isolation or cross-process run coordination; multimodal inputs and per-call approval binding remain follow-up work.

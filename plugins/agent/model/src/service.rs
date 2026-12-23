@@ -89,6 +89,8 @@ mod tests {
             history: Vec::new(),
             elements: Vec::new(),
             tools: Vec::new(),
+            session_id: None,
+            preset: Default::default(),
         }
     }
 

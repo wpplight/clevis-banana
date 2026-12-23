@@ -11,7 +11,8 @@ use serde_json::Value;
 use crate::compaction::CompactionPolicy;
 use crate::error::ContextError;
 use crate::session::{
-    validate_request_id, validate_session_id, SessionRecord, SessionState, RECORD_FORMAT_VERSION,
+    validate_request_id, validate_session_id, EntryMetadata, SessionRecord, SessionState,
+    RECORD_FORMAT_VERSION,
 };
 
 #[derive(Debug)]
@@ -44,11 +45,12 @@ impl ContextStore {
 
     pub fn append(&mut self, request: ContextAppendRequest) -> ContextAppendResponse {
         let policy = self.policy.clone();
+        let metadata = EntryMetadata::from_append_request(&request);
         let session = self
             .sessions
             .entry(request.session_id.clone())
             .or_insert_with(|| SessionState::new(request.session_id.clone()));
-        let outcome = session.append(request.role, request.content, &policy);
+        let outcome = session.append(request.role, request.content, metadata, &policy);
         ContextAppendResponse {
             sequence: outcome.sequence,
             total: outcome.total,
@@ -62,12 +64,18 @@ impl ContextStore {
         validate_session_id(&request.session_id)?;
         validate_request_id(&request.request_id)?;
         let policy = self.policy.clone();
+        let metadata = EntryMetadata::from_append_once_request(&request);
         let session = self
             .sessions
             .entry(request.session_id.clone())
             .or_insert_with(|| SessionState::new(request.session_id.clone()));
-        let outcome =
-            session.append_once(&request.request_id, request.role, &request.content, &policy)?;
+        let outcome = session.append_once(
+            &request.request_id,
+            request.role,
+            &request.content,
+            metadata,
+            &policy,
+        )?;
         Ok(ContextAppendOnceResponse {
             sequence: outcome.sequence,
             total: outcome.total,
