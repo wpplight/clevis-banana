@@ -142,7 +142,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "clevis-abi"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=bfe8f5d3e67781023437909b46c7f195d9a904d2#bfe8f5d3e67781023437909b46c7f195d9a904d2"
+source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=42c58a8768cf48b4b3560b2c21e3d45ec19fae91#42c58a8768cf48b4b3560b2c21e3d45ec19fae91"
 
 [[package]]
 name = "clevis-agent-banana"
@@ -223,7 +223,7 @@ dependencies = [
 [[package]]
 name = "clevis-manifest"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=bfe8f5d3e67781023437909b46c7f195d9a904d2#bfe8f5d3e67781023437909b46c7f195d9a904d2"
+source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=42c58a8768cf48b4b3560b2c21e3d45ec19fae91#42c58a8768cf48b4b3560b2c21e3d45ec19fae91"
 dependencies = [
  "thiserror 1.0.69",
 ]
@@ -231,7 +231,7 @@ dependencies = [
 [[package]]
 name = "clevis-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=bfe8f5d3e67781023437909b46c7f195d9a904d2#bfe8f5d3e67781023437909b46c7f195d9a904d2"
+source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=42c58a8768cf48b4b3560b2c21e3d45ec19fae91#42c58a8768cf48b4b3560b2c21e3d45ec19fae91"
 dependencies = [
  "bincode",
  "clevis-abi",
@@ -241,7 +241,7 @@ dependencies = [
 [[package]]
 name = "clevis-rpc"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=bfe8f5d3e67781023437909b46c7f195d9a904d2#bfe8f5d3e67781023437909b46c7f195d9a904d2"
+source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=42c58a8768cf48b4b3560b2c21e3d45ec19fae91#42c58a8768cf48b4b3560b2c21e3d45ec19fae91"
 dependencies = [
  "bincode",
  "clevis-manifest",
@@ -252,7 +252,7 @@ dependencies = [
 [[package]]
 name = "clevis-ui"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=bfe8f5d3e67781023437909b46c7f195d9a904d2#bfe8f5d3e67781023437909b46c7f195d9a904d2"
+source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=42c58a8768cf48b4b3560b2c21e3d45ec19fae91#42c58a8768cf48b4b3560b2c21e3d45ec19fae91"
 dependencies = [
  "serde",
  "serde_json",
