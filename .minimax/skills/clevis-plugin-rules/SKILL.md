@@ -135,7 +135,7 @@ cargo test -p agent-model -p clevis-agent-model
 - `scripts/e2e-home-chat.sh` covers the Codex three-column home, approved `banana.svg`/`banana-512.png` assets (yellow pixels, no magenta/pet/click counter), real X11 click on the banana overlay switching/focusing `banana-singleton`, real keyboard input + Send button, normal vs banana preset/tool-scope isolation, and settings round-trip (`artifacts/home-chat/`).
 - `scripts/e2e-magpie-chat.sh` probes a local magpie gateway, configures `/agent/model` only in an isolated host run dir (placeholder env only, no credential value stored/printed), requires a real `list` tool call + non-mock final answer + audit ok + home surface/screenshot evidence (`artifacts/magpie-chat/`); fails clearly if the gateway is unreachable.
 - `scripts/e2e-workspace-chat.sh` runs a real Clevis host with a deterministic mock provider (no real external LLM API) and verifies workspace/session boundaries and persistence, chat submit/history, confirmation confirm/cancel, `CONFIRMATION_CANCELLED`, and workspace reload/host restart recovery.
-- `Cargo.toml` pins `clevis-plugin-sdk`/`clevis-rpc`/`clevis-ui` as git dependencies on an explicit revision (`42c58a8768cf48b4b3560b2c21e3d45ec19fae91` for the UI capability branch); never commit local path dependencies and never modify another Clevis checkout.
+- `Cargo.toml` pins `clevis-plugin-sdk`/`clevis-rpc`/`clevis-ui` as git dependencies on an explicit revision (`71f25cd1857eb10cc6e1a68dc7ae8826356259dc`, Clevis main after converging the UI capability branch); never commit local path dependencies and never modify another Clevis checkout.
 
 ## Banana conventions
 

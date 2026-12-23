@@ -55,7 +55,7 @@ Dependency flow:
 
 ## Quick start
 
-Prerequisites: Rust 1.100.1 and an existing Clevis CLI. For the new home UI this worktree pins `clevis-plugin-sdk`/`clevis-rpc`/`clevis-ui` to the Clevis UI capability branch revision `42c58a8768cf48b4b3560b2c21e3d45ec19fae91` (image/svg/overlay/scroll nodes, chrome plain, draggable overlays with follow/dismiss, text_input autofocus/escape_action, type_text input, Panel style extensions, General appearance category, larger side-effect-safe plugin response buffer).
+Prerequisites: Rust 1.100.1 and an existing Clevis CLI. For the new home UI this worktree pins `clevis-plugin-sdk`/`clevis-rpc`/`clevis-ui` to the Clevis main revision `71f25cd1857eb10cc6e1a68dc7ae8826356259dc` (image/svg/overlay/scroll nodes, chrome plain, draggable overlays with follow/dismiss, text_input autofocus/escape_action, type_text input, Panel style extensions, General appearance category, larger side-effect-safe plugin response buffer).
 
 ```bash
 cargo fmt --check
