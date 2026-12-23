@@ -149,7 +149,6 @@ name = "clevis-agent-banana"
 version = "0.1.0"
 dependencies = [
  "agent-contracts",
- "banana-core",
  "clevis-plugin-sdk",
  "clevis-rpc",
  "clevis-ui",

@@ -2,7 +2,7 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0x4f5e9a9a43e210ff;
+pub const INTERFACE_HASH: u64 = 0x264046e031a1694b;
 pub const PLUGIN_ID: &str = "agent-runtime";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const PLUGIN_DESCRIPTION: &str = "Agent runtime plugin running a real multi-turn Agent loop over model, context, tools and Banana events with session/preset scope, structured status and cancellation";
@@ -80,11 +80,11 @@ pub mod imports {
             }
         }
     }
-    pub mod ui_agent_banana {
-        pub const PATH: &str = "/ui/agent-banana";
+    pub mod ui_agent_banana_state {
+        pub const PATH: &str = "/ui/agent-banana-state";
         pub const VERSION: u32 = 1;
         pub const OPTIONAL: bool = false;
-        pub const DESCRIPTION: &str = "Banana service receiving thinking, flying, acting, idle and failure events";
+        pub const DESCRIPTION: &str = "Banana mascot state service receiving thinking, flying, acting, idle and failure events";
         pub const EVENT: &str = "event";
         pub const EVENT_KIND: &str = "rpc";
         pub struct Client<'a> { host: &'a clevis_plugin_sdk::HostContext }

@@ -215,7 +215,7 @@ struct RpcBananaPort<'a> {
 
 impl BananaPort for RpcBananaPort<'_> {
     fn event(&mut self, event: AgentEvent) -> Result<(), PortError> {
-        let client = rpc::imports::ui_agent_banana::Client::new(self.host);
+        let client = rpc::imports::ui_agent_banana_state::Client::new(self.host);
         client.event(encode_port(&event)?).map_err(map_rpc_error)?;
         Ok(())
     }

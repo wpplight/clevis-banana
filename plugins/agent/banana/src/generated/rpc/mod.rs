@@ -2,17 +2,134 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0x1e9315bf789dadb9;
+pub const INTERFACE_HASH: u64 = 0xc90406b64c2fd0dd;
 pub const PLUGIN_ID: &str = "agent-banana";
 pub const PLUGIN_VERSION: &str = "0.1.0";
-pub const PLUGIN_DESCRIPTION: &str = "Banana agent plugin owning the mascot state machine, flight animation, UI surface and page-operation events";
+pub const PLUGIN_DESCRIPTION: &str = "Banana super-agent coordinator owning the Codex-style three-column home UI, workspace/session sidebar, direct chat, context panel and runtime coordination";
 
 pub mod imports {
+    pub mod agent_runtime {
+        pub const PATH: &str = "/agent/runtime";
+        pub const VERSION: u32 = 1;
+        pub const OPTIONAL: bool = false;
+        pub const DESCRIPTION: &str = "Runtime agent loop service used by Banana chat submission, confirmation resume and cancellation";
+        pub const RUN: &str = "run";
+        pub const RUN_KIND: &str = "rpc";
+        pub const CANCEL: &str = "cancel";
+        pub const CANCEL_KIND: &str = "rpc";
+        pub struct Client<'a> { host: &'a clevis_plugin_sdk::HostContext }
+        impl<'a> Client<'a> {
+            pub fn new(host: &'a clevis_plugin_sdk::HostContext) -> Self { Self { host } }
+            pub fn run(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, RUN, payload)?;
+                Ok(reply)
+            }
+            pub fn cancel(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, CANCEL, payload)?;
+                Ok(reply)
+            }
+        }
+    }
+    pub mod agent_context {
+        pub const PATH: &str = "/agent/context";
+        pub const VERSION: u32 = 1;
+        pub const OPTIONAL: bool = false;
+        pub const DESCRIPTION: &str = "Persistent session context history used to restore and display Banana chat history";
+        pub const HISTORY: &str = "history";
+        pub const HISTORY_KIND: &str = "rpc";
+        pub struct Client<'a> { host: &'a clevis_plugin_sdk::HostContext }
+        impl<'a> Client<'a> {
+            pub fn new(host: &'a clevis_plugin_sdk::HostContext) -> Self { Self { host } }
+            pub fn history(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, HISTORY, payload)?;
+                Ok(reply)
+            }
+        }
+    }
+    pub mod agent_workspace {
+        pub const PATH: &str = "/agent/workspace";
+        pub const VERSION: u32 = 1;
+        pub const OPTIONAL: bool = false;
+        pub const DESCRIPTION: &str = "Workspace and session registry used to list project workspaces and normal sessions, create normal sessions and ensure the persistent banana-singleton session exists";
+        pub const WORKSPACE_LIST: &str = "workspace_list";
+        pub const WORKSPACE_LIST_KIND: &str = "rpc";
+        pub const SESSION_CREATE: &str = "session_create";
+        pub const SESSION_CREATE_KIND: &str = "rpc";
+        pub const SESSION_LIST: &str = "session_list";
+        pub const SESSION_LIST_KIND: &str = "rpc";
+        pub const SINGLETON_REGISTER: &str = "singleton_register";
+        pub const SINGLETON_REGISTER_KIND: &str = "rpc";
+        pub struct Client<'a> { host: &'a clevis_plugin_sdk::HostContext }
+        impl<'a> Client<'a> {
+            pub fn new(host: &'a clevis_plugin_sdk::HostContext) -> Self { Self { host } }
+            pub fn workspace_list(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, WORKSPACE_LIST, payload)?;
+                Ok(reply)
+            }
+            pub fn session_create(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, SESSION_CREATE, payload)?;
+                Ok(reply)
+            }
+            pub fn session_list(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, SESSION_LIST, payload)?;
+                Ok(reply)
+            }
+            pub fn singleton_register(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, SINGLETON_REGISTER, payload)?;
+                Ok(reply)
+            }
+        }
+    }
+    pub mod ui_agent_banana_state {
+        pub const PATH: &str = "/ui/agent-banana-state";
+        pub const VERSION: u32 = 1;
+        pub const OPTIONAL: bool = false;
+        pub const DESCRIPTION: &str = "Banana mascot state service receiving runtime events and serving status, direct flight and cancellation";
+        pub const STATUS: &str = "status";
+        pub const STATUS_KIND: &str = "rpc";
+        pub const EVENT: &str = "event";
+        pub const EVENT_KIND: &str = "rpc";
+        pub const FLY_TO: &str = "fly_to";
+        pub const FLY_TO_KIND: &str = "rpc";
+        pub const CANCEL: &str = "cancel";
+        pub const CANCEL_KIND: &str = "rpc";
+        pub struct Client<'a> { host: &'a clevis_plugin_sdk::HostContext }
+        impl<'a> Client<'a> {
+            pub fn new(host: &'a clevis_plugin_sdk::HostContext) -> Self { Self { host } }
+            pub fn status(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, STATUS, payload)?;
+                Ok(reply)
+            }
+            pub fn event(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, EVENT, payload)?;
+                Ok(reply)
+            }
+            pub fn fly_to(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, FLY_TO, payload)?;
+                Ok(reply)
+            }
+            pub fn cancel(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, CANCEL, payload)?;
+                Ok(reply)
+            }
+        }
+    }
     pub mod ui_bridge {
         pub const PATH: &str = "/ui/bridge";
         pub const VERSION: u32 = 1;
         pub const OPTIONAL: bool = true;
-        pub const DESCRIPTION: &str = "Optional UI bridge used to publish the Banana status surface and remove it on deactivation";
+        pub const DESCRIPTION: &str = "Optional UI bridge used to publish the Banana chat and mascot surface and remove it on deactivation";
         pub const PUBLISH: &str = "publish";
         pub const PUBLISH_KIND: &str = "rpc";
         pub const REMOVE: &str = "remove";
@@ -38,7 +155,7 @@ pub mod provides {
     pub mod ui_agent_banana {
         pub const PATH: &str = "/ui/agent-banana";
         pub const VERSION: u32 = 1;
-        pub const DESCRIPTION: &str = "Banana service for status, runtime events, directed flight, cancellation and UI callbacks";
+        pub const DESCRIPTION: &str = "Banana chat coordinator and UI callback service with status, runtime event delegation, directed flight, cancellation and UI actions";
         pub const STATUS: &str = "status";
         pub const STATUS_KIND: &str = "rpc";
         pub const EVENT: &str = "event";
