@@ -3,3 +3,11 @@
 /.clevis
 *.log
 .DS_Store
+
+# Local acceptance artifacts, preview hosts and e2e run dirs
+/artifacts/
+/.clevis-preview-*/
+/.clevis-*-e2e/
+*.sock
+*.sock.token
+*.pid
