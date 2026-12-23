@@ -67,9 +67,10 @@ required-field checks.
   `clevis.*` there is denied with `TOOL_NOT_ALLOWED` (runtime status `denied`).
   Runtime also enforces the fixed singleton rule before calling tools:
   `preset=banana` is accepted only for `session_id == "banana-singleton"`;
-  any other session returns a structured denial without port calls. Desktop
-  singleton session registration/workspace UI is still not implemented; the
-  scope passing itself is live.
+  any other session returns a structured denial without port calls. The
+  fixed `banana-singleton` is registered persistently by `/agent/workspace`
+  (`singleton_register`), and normal sessions created through
+  `/agent/workspace` cannot request `preset: banana`.
 
 ## Policy and confirmation
 
@@ -108,16 +109,21 @@ UI results carry real data instead of a placeholder:
 - `list`: `{action, count, elements}` from `/agent/ui snapshot`
 - `click`: `{action, target, clicked}`; `ToolResult.target` is the element
   center when bounds are available (r-gpui currently has no bounds, so `null`)
-- `type`: `{action, target, text_len}` (text is not echoed in result or audit)
+- `type`: `{action, target, text_len}` (text is not echoed in result or audit;
+  the text is written through `/agent/ui type_text` into a `text_input`
+  element, and non-editable targets fail with `ELEMENT_NOT_EDITABLE`)
 - `scroll`: `{action, target, delta}`; `drag`: `{action, target, to}`
 - `screenshot`: `{action, format:"png", width, height, bytes_len}`
 
-r-gpui v1 gaps are preserved end to end: `/agent/ui` returns `UNSUPPORTED` for
-`type_text/scroll/drag`, and `/agent/tools` returns the same `UNSUPPORTED`
-code/error rather than reporting success. If `/agent/ui` itself reports
-`TIMEOUT`, `CANCELLED`, `ELEMENT_NOT_FOUND`, `ELEMENT_DISABLED`,
-`AMBIGUOUS_ELEMENT`, `PERMISSION_DENIED`, `UNAVAILABLE`, `RENDERER_ERROR`,
-`INVALID_RESPONSE` or `IO_ERROR`, the tool layer preserves that code.
+`/agent/tools` maps `type` through `/agent/ui type_text` to r-gpui's
+`type_text` RPC, so confirmed typing into `banana.input` really updates its
+value; a button target fails with `ELEMENT_NOT_EDITABLE`. `scroll`/`drag`
+still validate the target and return the same `UNSUPPORTED` code/error end to
+end (no scroll/drag/bounds RPC upstream) rather than reporting success. If
+`/agent/ui` itself reports `TIMEOUT`, `CANCELLED`, `ELEMENT_NOT_FOUND`,
+`ELEMENT_DISABLED`, `ELEMENT_NOT_EDITABLE`, `AMBIGUOUS_ELEMENT`,
+`PERMISSION_DENIED`, `UNAVAILABLE`, `RENDERER_ERROR`, `INVALID_RESPONSE` or
+`IO_ERROR`, the tool layer preserves that code.
 
 ## Error codes
 
@@ -126,7 +132,7 @@ code/error rather than reporting success. If `/agent/ui` itself reports
 | Catalog/scope | `UNKNOWN_TOOL`, `TOOL_NOT_ALLOWED`, `REGISTRATION_DENIED` |
 | Validation | `INVALID_ARGUMENTS` |
 | Policy/approval | `DENIED`, `CONFIRMATION_REQUIRED` |
-| Adapter/UI | `BAD_REQUEST`, `ELEMENT_NOT_FOUND`, `ELEMENT_DISABLED`, `AMBIGUOUS_ELEMENT`, `UNSUPPORTED`, `PERMISSION_DENIED`, `TIMEOUT`, `UNAVAILABLE`, `RENDERER_ERROR`, `INVALID_RESPONSE`, `IO_ERROR`, `UI_ERROR`, `CANCELLED` |
+| Adapter/UI | `BAD_REQUEST`, `ELEMENT_NOT_FOUND`, `ELEMENT_DISABLED`, `ELEMENT_NOT_EDITABLE`, `AMBIGUOUS_ELEMENT`, `UNSUPPORTED`, `PERMISSION_DENIED`, `TIMEOUT`, `UNAVAILABLE`, `RENDERER_ERROR`, `INVALID_RESPONSE`, `IO_ERROR`, `UI_ERROR`, `CANCELLED` |
 | Gateway | `GATEWAY_UNAVAILABLE`, `PERMISSION_DENIED`, `NOT_FOUND`, `TIMEOUT`, `CANCELLED`, `BAD_REQUEST`, `UNSUPPORTED`, or the gateway's uppercase error code |
 
 ## Timeout and cancellation
@@ -185,7 +191,7 @@ provider and host-side interface catalogue/gateway plumbing:
   typed/optional/bytes unary calls with timeout/cancellation, and audits
   metadata only.
 - To enable banana-preset `clevis.*` tools, load `plugins/common/clevis-gateway`
-  (from the pinned Clevis checkout) alongside the six plugins and grant
+  (from the pinned Clevis checkout) alongside the eight plugins and grant
   `clevis grant agent-tools /common/clevis-gateway`; no tools code change is
   needed. Without a loaded provider, calls fail explicitly with
   `GATEWAY_UNAVAILABLE`; without the grant the host returns `PERMISSION_DENIED`,
@@ -206,14 +212,18 @@ cargo fmt --check
 cargo check --workspace
 cargo test --workspace
 cargo build --release --workspace
+clevis rpc check .
 CLEVIS_ROOT=/path/to/clevis ./scripts/e2e-agent-ui.sh
 ./scripts/e2e-runtime.sh
+./scripts/e2e-workspace-chat.sh
 ```
 
 The e2e script verifies normal (6) vs banana (9) tool lists, schema presence,
 click through `/agent/tools -> /agent/ui -> /ui/render/r-gpui` (Banana reaches
-600,178), `CONFIRMATION_REQUIRED` for unconfirmed type/clevis.invoke,
-`UNSUPPORTED` passthrough for type/scroll/drag, tools screenshot metadata,
+activating Super Banana direct chat via `banana.agent.entry`), `CONFIRMATION_REQUIRED` for unconfirmed type/clevis.invoke,
+confirmed type into `banana.input` succeeding through real r-gpui `type_text`
+while confirmed type into a button returns `ELEMENT_NOT_EDITABLE`,
+`UNSUPPORTED` passthrough for scroll/drag, tools screenshot metadata,
 `TOOL_NOT_ALLOWED` for normal-scope clevis tools, `GATEWAY_UNAVAILABLE` for
 banana discover and confirmed invoke without a provider, and audit events with
 caller/tool/target/outcome/error fields.
@@ -223,3 +233,5 @@ a mock HTTP model provider: multi-turn tool calls, confirmation pause/resume,
 preset filtering, session isolation, provider retry, timeout, cancellation and
 history persistence across restart. It complements the direct `/agent/tools`
 checks above by exercising the same registry through runtime scope propagation.
+`scripts/e2e-workspace-chat.sh` exercises the same `type` tool through the
+Banana chat confirm flow and the `CONFIRMATION_CANCELLED` cancel path.
