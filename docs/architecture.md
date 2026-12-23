@@ -9,7 +9,7 @@
 /agent/runtime -> /agent/tools (list/execute)
 /agent/runtime -> /ui/agent-banana (event)
 /agent/context -> /common/storage -> /system/nexusdb/record
-/agent/tools . . . . . . . . > /common/clevis-gateway (optional; banana preset; upstream pending)
+/agent/tools . . . . . . . . > /common/clevis-gateway (optional; banana preset; provider in pinned Clevis main, load and grant to enable)
 /ui/agent-banana -> /ui/bridge -> /ui/render/r-gpui
 ```
 
@@ -37,7 +37,7 @@ Arrows are Clevis manifest imports/RPC calls, not direct links to another plugin
 
 - `crates/agent-ui` defines `UiAutomationAdapter`, typed `AdapterError`, `RpcUiAdapter<T: UiRendererTransport>` and `MemoryUiAdapter`.
 - `/agent/ui` defaults to the real r-gpui adapter; plugin config `{"adapter":"memory"}` keeps the memory double for tests/fallback.
-- r-gpui v1 maps `snapshot` -> `elements`, `click` -> `click`, `screenshot` -> `screenshot`; `type_text/scroll/drag` validate the target then return `Unsupported` because r-gpui v1 has no input/scroll/drag RPC or element bounds. See [agent-ui-r-gpui.md](agent-ui-r-gpui.md).
+- r-gpui maps `snapshot` -> `elements`, `click` -> `click`, `screenshot` -> `screenshot`; `type_text/scroll/drag` validate the target then return `Unsupported` (the adapter does not yet map pinned r-gpui's `type_text` RPC; scroll/drag and element bounds are still absent upstream). See [agent-ui-r-gpui.md](agent-ui-r-gpui.md).
 - Element ids in the contract use semantic `node_id`; selectors accept full renderer id (`#id`/`id:`), `node:`, `label:` and bare node ids.
 
 ## Data flow

@@ -89,11 +89,11 @@ Runtime calls `/agent/model run` with a `ChatRequest` built from context entries
 - `POST /agent/runtime cancel` accepts `CancelRequest { session_id? }` (empty payload or absent/`null` `session_id` cancels all active runs in this process) and returns `CancelResponse { cancelled, session_id?, active_runs }`.
 - Cancellation and timeout are cooperative: runtime checks the cancel flag and deadline before/after each blocking RPC and between tool calls. It cannot preempt an in-flight synchronous model HTTP call or tool call; cancellation/timeout is observed only after that call returns (the tool call also receives the remaining `timeout_ms`).
 - Runtime manifest uses `concurrency 2` and a process-local shared active-run registry: a second `run` for a session already running returns `status=error`, code `CONFLICT`, `resumable=true` without starting work. `status` returns `RuntimeStatus { plugin:"agent-runtime", mode:"agent_loop", last_goal, max_steps, timeout_ms }`; `last_goal` is shared across plugin instances in the same process.
-- Runtime is synchronous/non-streaming; it does not implement context storage, model SDKs, provider retries or tool policy. There is no real desktop Banana singleton session/workspace UI, no real `ClevisGateway` provider (`clevis.*` still returns `GATEWAY_UNAVAILABLE`), and no cross-process isolation; r-gpui v1 still lacks type/scroll/drag/bounds RPCs.
+- Runtime is synchronous/non-streaming; it does not implement context storage, model SDKs, provider retries or tool policy. There is no real desktop Banana singleton session/workspace UI and no cross-process isolation; pinned Clevis now provides the trusted `/common/clevis-gateway` provider and r-gpui `type_text`, so gateway-loaded e2e and `/agent/ui` type_text mapping are the next integration steps; without a loaded/granted gateway provider `clevis.*` still returns `GATEWAY_UNAVAILABLE`, and the adapter currently returns `UNSUPPORTED` for `type_text`/`scroll`/`drag` with scroll/drag/bounds still absent upstream.
 
 ## Tool scope and preset
 
-`/agent/tools` exposes `normal` (six UI tools) or `banana` (nine tools, adding `clevis.discover`, `clevis.describe`, `clevis.invoke`). Runtime passes `session_id`/`preset` to `list` and `execute` and enforces the `banana-singleton` constraint before any port call. `clevis.invoke` always requires `confirmed=true` and gateway grant enforcement; `clevis.*` calls fail explicitly with `GATEWAY_UNAVAILABLE` while no controlled gateway exists. See [agent-tools.md](agent-tools.md).
+`/agent/tools` exposes `normal` (six UI tools) or `banana` (nine tools, adding `clevis.discover`, `clevis.describe`, `clevis.invoke`). Runtime passes `session_id`/`preset` to `list` and `execute` and enforces the `banana-singleton` constraint before any port call. `clevis.invoke` always requires `confirmed=true` and gateway grant enforcement; `clevis.*` calls fail explicitly with `GATEWAY_UNAVAILABLE` when no `/common/clevis-gateway` provider is loaded (pinned Clevis now includes the trusted gateway plugin). See [agent-tools.md](agent-tools.md).
 
 ## Context compaction
 
@@ -103,7 +103,7 @@ Runtime calls `/agent/model run` with a `ChatRequest` built from context entries
 
 ## UI path
 
-There is no standalone GPUI application. Banana publishes a declarative surface through `/ui/bridge`; the existing `/ui/render/r-gpui` renders it. `/agent/ui` defaults to the real r-gpui adapter (snapshot/click/screenshot) and retains the memory adapter for tests; `type/scroll/drag` report typed `UNSUPPORTED` until r-gpui exposes matching RPCs and `/agent/tools` passes that code through unchanged. The runtime/model/tools plugins never import GPUI.
+There is no standalone GPUI application. Banana publishes a declarative surface through `/ui/bridge`; the existing `/ui/render/r-gpui` renders it. `/agent/ui` defaults to the real r-gpui adapter (snapshot/click/screenshot) and retains the memory adapter for tests; `type/scroll/drag` report typed `UNSUPPORTED` (pinned r-gpui now exposes `type_text`, not yet mapped by `/agent/ui`; scroll/drag still absent) and `/agent/tools` passes that code through unchanged. The runtime/model/tools plugins never import GPUI.
 
 ## Tests and e2e
 

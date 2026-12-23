@@ -107,7 +107,7 @@ UI results carry real data instead of a placeholder:
 
 - `list`: `{action, count, elements}` from `/agent/ui snapshot`
 - `click`: `{action, target, clicked}`; `ToolResult.target` is the element
-  center when bounds are available (r-gpui v1 has no bounds, so `null`)
+  center when bounds are available (r-gpui currently has no bounds, so `null`)
 - `type`: `{action, target, text_len}` (text is not echoed in result or audit)
 - `scroll`: `{action, target, delta}`; `drag`: `{action, target, to}`
 - `screenshot`: `{action, format:"png", width, height, bytes_len}`
@@ -165,7 +165,7 @@ Query filters: `limit` (last N matching events, default 100), `tool`,
 `session_id`, `preset`, `outcome`. `total` is the number of matching events
 before the limit; `events` is chronological.
 
-## ClevisGateway and minimal upstream plan
+## ClevisGateway integration
 
 `crates/agent-contracts/src/gateway.rs` defines serializable
 `ClevisDiscover/Describe/Invoke` request/response descriptors.
@@ -175,38 +175,29 @@ with `discover`, `describe` and `invoke` RPCs and implements the trait over
 `HostContext::invoke`. When no provider exists, the host error is mapped to
 `GATEWAY_UNAVAILABLE` with an explanatory message (never fake success).
 
-Current Clevis `898ec5e` constraints:
+Pinned Clevis `bfe8f5d` (HostApi v9) ships the trusted `/common/clevis-gateway 1`
+provider and host-side interface catalogue/gateway plumbing:
 
-- There is no SDK/HostApi interface listing or description API.
-- Ordinary plugins can only call interfaces declared in their manifest imports
-  and granted by the control plane; they cannot invoke arbitrary services.
-- The plugin therefore only declares the optional gateway import and does not
-  bypass import/grant checks.
+- The host exposes read-only interface discovery (`interfaces_list` /
+  `interfaces_describe`) plus gateway invoke and audit callbacks; the gateway
+  checks the real caller id/mount, caller grants and manifest imports for the
+  target, rejects self-invocation and system-boundary targets, supports
+  typed/optional/bytes unary calls with timeout/cancellation, and audits
+  metadata only.
+- To enable banana-preset `clevis.*` tools, load `plugins/common/clevis-gateway`
+  (from the pinned Clevis checkout) alongside the six plugins and grant
+  `clevis grant agent-tools /common/clevis-gateway`; no tools code change is
+  needed. Without a loaded provider, calls fail explicitly with
+  `GATEWAY_UNAVAILABLE`; without the grant the host returns `PERMISSION_DENIED`,
+  which tools preserves.
+- Ordinary plugins still cannot call undeclared interfaces; `/agent/tools` only
+  uses the declared optional gateway import, while the trusted gateway enforces
+  caller grants before forwarding.
 
-Minimal upstream proposal (choose one):
-
-1. **Trusted `/common/clevis-gateway` v1 provider (recommended)**: a host-managed
-   or system-trust plugin implements `discover(bytes)->bytes`,
-   `describe(bytes)->bytes`, `invoke(bytes)->bytes` using the contracts above.
-   The host exposes a read-only interface registry (HostApi v9
-   `interfaces_list` / `interfaces_describe` or an internal host API) so the
-   gateway can enumerate and describe routes. On `invoke`, the gateway reads
-   the real caller identity (plugin id + mount), checks that caller's Clevis
-   grants against the target service, enforces declared-import/grant policy for
-   the actual forwarding, and returns `PERMISSION_DENIED`/`NOT_FOUND`/etc.
-   Then grant `agent-tools /common/clevis-gateway`; no tools code change is
-   needed once the provider matches the declared RPC shapes.
-2. **HostApi v9 controlled gateway functions**: add
-   `gateway_discover`, `gateway_describe` and `gateway_invoke` host callbacks
-   that enforce the caller's grants and declared imports inside the host. The
-   plugin can then replace the optional-import transport with those calls; no
-   new accessible service path is needed.
-
-Impact: Clevis host/trusted-plugin registry plumbing, interface registry
-exposure, grant enforcement tests and manifest/interface-hash/grant docs.
-Until then, `clevis.discover/describe/invoke` remain banana-scoped, validated,
-confirmation-checked and audited, and fail explicitly with
-`GATEWAY_UNAVAILABLE`.
+Existing e2e suites that do not load the gateway provider continue to verify
+the explicit `GATEWAY_UNAVAILABLE` path; contract details are in
+[clevis-integration.md](clevis-integration.md) and Clevis
+`doc/clevis-gateway.md`.
 
 ## Verification
 

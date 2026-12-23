@@ -32,7 +32,7 @@
 
 ### Clevis
 
-基线 `898ec5e21a6a597823301d363df19fce586c5ce6`：ABI v6、HostApi v8、RPC v1、control protocol v1。
+基线 `bfe8f5d3e67781023437909b46c7f195d9a904d2`：ABI v6、HostApi v9、RPC v1、control protocol v1。
 
 - 插件根必须有 `plugin.clevis`；插件与 import/provide 的 `description` 必填。
 - 跨插件只通过 manifest import/provide 与序列化 RPC 协作，不直接链接具体插件实现。

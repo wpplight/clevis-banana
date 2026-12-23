@@ -9,18 +9,18 @@
 - Default adapter is `r-gpui` (config empty or `{"adapter":"r-gpui"}`). `{"adapter":"memory"}` selects `MemoryUiAdapter::demo()` for tests/fallback. `screenshot_dir` optionally overrides the temporary PNG directory.
 - No workspace crate imports GPUI or `clevis-ui-gpui` types.
 
-## Existing Clevis 898ec5e capabilities
+## Existing Clevis bfe8f5d capabilities
 
-`/ui/render/r-gpui` declares five RPCs: `screenshot(bytes) -> bytes`, `info(bytes) -> bytes`, `activate(bytes) -> bytes`, `elements(bytes) -> bytes`, `click(bytes) -> bytes`. `/ui/bridge` provides `publish/check/remove/sync/action` and routes UI action callbacks to `/ui/<owner>`.
+`/ui/render/r-gpui` declares six RPCs: `screenshot(bytes) -> bytes`, `info(bytes) -> bytes`, `activate(bytes) -> bytes`, `elements(bytes) -> bytes`, `click(bytes) -> bytes` and `type_text(bytes) -> bytes`; `clevis-ui` also adds backward-compatible `text_input` nodes (single-line text, Enter `action`, optional blur `change_action`). `/ui/bridge` provides `publish/check/remove/sync/action` and routes UI action callbacks to `/ui/<owner>`.
 
 | /agent/ui operation | Real r-gpui mapping |
 | --- | --- |
 | `snapshot` / `list` | `/ui/render/r-gpui elements` (`{}`) -> contract `UiElement` list |
 | `click(target)` | resolve selector against fresh `elements`, then `click` with `{"id":"<renderer id>"}` |
 | `screenshot` | `screenshot` with `{"out":"<temp png>"}`, read PNG bytes/size, delete temp file |
-| `type_text`, `scroll`, `drag` | target is validated against `elements`, then returns `AdapterErrorKind::Unsupported` (no r-gpui v1 RPC exists) |
+| `type_text`, `scroll`, `drag` | target is validated against `elements`, then returns `AdapterErrorKind::Unsupported` (the adapter has not mapped pinned r-gpui's `type_text` RPC yet; scroll/drag RPCs and element bounds remain absent upstream) |
 
-Why the gap: r-gpui v1 `InteractiveElement` rows expose `id`, `node_id`, `kind`, `label`, `action`, `payload`, `selected`, `disabled`, origin/slot metadata, but no bounds; the renderer has no input/scroll/drag RPC and no editable input node in `clevis-ui`. The adapter does not invent a side channel, X11 automation or fake success.
+Why the gap: pinned r-gpui now exposes `text_input` elements and a `type_text(bytes)` RPC, but this repository's `/agent/ui` adapter has not mapped it yet; `InteractiveElement` rows expose `id`, `node_id`, `kind`, `label`, `action`, `payload`, `selected`, `disabled`, origin/slot metadata, but still no bounds, and scroll/drag RPCs remain absent upstream. The adapter does not invent a side channel, X11 automation or fake success.
 
 ### Element ids and selectors
 
@@ -48,16 +48,9 @@ Missing targets return `ELEMENT_NOT_FOUND`; disabled targets return `ELEMENT_DIS
 
 `/agent/tools` consumes the same RPC payloads and response shapes (`{"elements":[...]}`, `{"ok":true}`, `Screenshot`), reuses `AdapterError::from_rpc` to preserve the kind, and exposes the closed catalog with per-preset scope, JSON schema validation, allowlist/confirmation policy, stable RPC error codes and audit. `UNSUPPORTED` from `type_text/scroll/drag` is passed through unchanged; a host/task `CANCELLED` error is mapped to `CANCELLED`. See [agent-tools.md](agent-tools.md).
 
-## Minimal upstream extension needed for full coverage
+## Remaining adapter and upstream work
 
-To make `type/scroll/drag` real without changing this boundary, Clevis `/ui/render/r-gpui` would need additional declared RPCs, for example:
-
-- `type_text(bytes)` payload `{"id":"<renderer id>","text":"..."}` (or a focused-input target)
-- `scroll(bytes)` payload `{"id":<optional renderer id>,"delta":{"x":...,"y":...}}`
-- `drag(bytes)` payload `{"id":"<renderer id>","to":{"x":...,"y":...}}`
-- include `bounds:{x,y,width,height}` in `elements` output (also needed for coordinate targets and Banana flying).
-
-Impact: r-gpui plugin manifest/provide + generated RPC/interface hash + `clevis-ui-gpui` interaction plumbing and tests; then `/agent/ui` can map those methods in `RpcUiAdapter` and remove the `Unsupported` branches. No Clevis checkout was modified for this task.
+Pinned Clevis `bfe8f5d` already provides the r-gpui `type_text` RPC (`{"id":"<full renderer id>","text":"..."}`, `id`/`element` alias, replacing the input value without auto-submitting, with `ELEMENT_NOT_FOUND`/`ELEMENT_NOT_EDITABLE`/`ELEMENT_DISABLED`/`UNSUPPORTED`/`BAD_REQUEST`/`TIMEOUT`/`UNAVAILABLE` errors) and `text_input` protocol nodes plus `clevis-ui-gpui` keyboard/IME integration. Mapping `/agent/ui type_text` to that RPC (and selector/validation handling) is follow-up work in this repository; `scroll`, `drag` and element `bounds` still need upstream RPCs before the adapter can implement them without side channels.
 
 ## Remote UI callback path fix
 
@@ -72,7 +65,7 @@ Unit tests: `cargo test --workspace` covers snapshot mapping, selector resolutio
 Real host + r-gpui carve-out: `./scripts/e2e-agent-ui.sh` (after `cargo build --release --workspace`) verifies:
 
 - `/agent/ui snapshot` returns 22 elements including `banana.demo_fly` with `bounds: null`
-- missing target -> `ELEMENT_NOT_FOUND`; `type_text` -> explicit `UNSUPPORTED`
+- missing target -> `ELEMENT_NOT_FOUND`; `type_text` -> explicit `UNSUPPORTED` (adapter not yet mapped to pinned r-gpui `type_text`)
 - `/agent/tools list` (normal scope) sees the same elements and only the six UI tool schemas; `preset: banana` adds `clevis.discover/describe/invoke`
 - `/agent/tools execute` click `banana.demo_fly` -> `/agent/ui` -> r-gpui click -> `/ui/bridge action` -> `/ui/agent-banana::ui_action`, Banana reaches (600, 178)
 - unconfirmed type/clevis.invoke -> `CONFIRMATION_REQUIRED`; confirmed type/scroll/drag -> `UNSUPPORTED` passthrough; normal-scope clevis.discover -> `TOOL_NOT_ALLOWED`; banana clevis.discover without a gateway provider -> `GATEWAY_UNAVAILABLE`

@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use crate::error::{AdapterError, AdapterErrorKind};
 use crate::UiAutomationAdapter;
 
-/// Existing Clevis r-gpui control service path (pinned Clevis 898ec5e).
+/// Existing Clevis r-gpui control service path (pinned Clevis bfe8f5d).
 pub const RENDERER_PATH: &str = "/ui/render/r-gpui";
 const METHOD_ELEMENTS: &str = "elements";
 const METHOD_CLICK: &str = "click";
