@@ -32,7 +32,9 @@ agent-tools = { path = "crates/agent-tools" }
 agent-ui = { path = "crates/agent-ui" }
 banana-core = { path = "crates/banana-core" }
 agent-runtime = { path = "crates/agent-runtime" }
-# Clevis baseline with plugin bundle and settings-page shell support.
+# Clevis UI capability branch pinned to an explicit revision: image/svg/overlay/scroll
+# nodes, chrome plain, draggable overlays, text_input autofocus/escape_action, type_text
+# input, Panel style extensions and the General appearance category.
 clevis-plugin-sdk = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "42c58a8768cf48b4b3560b2c21e3d45ec19fae91" }
 clevis-rpc = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "42c58a8768cf48b4b3560b2c21e3d45ec19fae91" }
 clevis-ui = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "42c58a8768cf48b4b3560b2c21e3d45ec19fae91" }

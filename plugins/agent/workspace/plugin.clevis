@@ -1,0 +1,52 @@
+plugin agent-workspace 0.1.0
+description Agent workspace plugin with /common/storage persistent project workspaces and session registry, normal and banana session boundaries and a fixed desktop banana singleton session
+mount /agent/workspace
+state 1
+concurrency 1
+backend native
+build cargo
+artifact libclevis_agent_workspace.so
+
+struct StoragePutRequest {
+  path: string
+  key: string
+  payload: bytes
+}
+
+struct StorageGetRequest {
+  path: string
+  key: string
+}
+
+struct StorageGetResponse {
+  found: bool
+  payload: bytes
+}
+
+struct StorageListRequest {
+  path: string
+  prefix: string
+}
+
+struct StorageListResponse {
+  keys: list<string>
+}
+
+import /common/storage 1 {
+  description Shared path-mapped storage service used for persistent workspace and session records
+  rpc put(StoragePutRequest) -> bool
+  rpc get(StorageGetRequest) -> StorageGetResponse
+  rpc list(StorageListRequest) -> StorageListResponse
+}
+
+provide /agent/workspace 1 {
+  description Project workspace and session registry with persistable workspaces, normal session validation, banana session boundaries and a fixed desktop banana singleton session
+  rpc workspace_register(bytes) -> bytes
+  rpc workspace_list(bytes) -> bytes
+  rpc workspace_get(bytes) -> bytes
+  rpc session_create(bytes) -> bytes
+  rpc session_list(bytes) -> bytes
+  rpc session_get(bytes) -> bytes
+  rpc singleton_register(bytes) -> bytes
+  rpc singleton_get(bytes) -> bytes
+}
