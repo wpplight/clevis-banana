@@ -1,0 +1,13 @@
+# Multi-plugin repository bundle manifest for the Clevis Agent Banana plugins.
+bundle clevis-banana 0.1.0
+description Banana agent plugin bundle with runtime, workspace, UI and mascot state services
+plugins {
+  plugins/agent/context
+  plugins/agent/model
+  plugins/agent/ui
+  plugins/agent/tools
+  plugins/agent/runtime
+  plugins/agent/workspace
+  plugins/agent/banana-state
+  plugins/agent/banana
+}
