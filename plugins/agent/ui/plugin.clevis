@@ -11,6 +11,7 @@ import /ui/render/r-gpui 1 optional {
   description Optional embedded r-gpui renderer control interface used by the default real UI automation adapter
   rpc elements(bytes) -> bytes
   rpc click(bytes) -> bytes
+  rpc type_text(bytes) -> bytes
   rpc screenshot(bytes) -> bytes
 }
 

@@ -14,6 +14,7 @@ use crate::UiAutomationAdapter;
 pub const RENDERER_PATH: &str = "/ui/render/r-gpui";
 const METHOD_ELEMENTS: &str = "elements";
 const METHOD_CLICK: &str = "click";
+const METHOD_TYPE_TEXT: &str = "type_text";
 const METHOD_SCREENSHOT: &str = "screenshot";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,10 +47,10 @@ pub trait UiRendererTransport {
 
 /// Real adapter for the existing r-gpui control service.
 ///
-/// r-gpui v1 exposes elements, click, screenshot, info and activate only. It
-/// has no typed input, scroll, drag or element-bounds RPC, so those adapter
-/// operations validate the target and then fail with an explicit Unsupported
-/// error instead of inventing a control path.
+/// r-gpui exposes elements, click, type_text, screenshot, info and activate.
+/// It has no scroll, drag or element-bounds RPC, so those adapter operations
+/// validate the target and then fail with an explicit Unsupported error
+/// instead of inventing a control path.
 pub struct RpcUiAdapter<T> {
     transport: T,
     screenshot_dir: PathBuf,
@@ -138,7 +139,7 @@ impl<T: UiRendererTransport> RpcUiAdapter<T> {
         AdapterError::new(
             AdapterErrorKind::Unsupported,
             format!(
-                "r-gpui v1 at {RENDERER_PATH} does not expose a {capability} RPC{target_text}; available RPCs are elements, click, screenshot, info and activate"
+                "r-gpui at {RENDERER_PATH} does not expose a {capability} RPC{target_text}; available RPCs are elements, click, type_text, screenshot, info and activate"
             ),
         )
     }
@@ -163,10 +164,13 @@ impl<T: UiRendererTransport> UiAutomationAdapter for RpcUiAdapter<T> {
         Ok(())
     }
 
-    fn type_text(&self, target: &str, _text: &str) -> Result<(), AdapterError> {
+    fn type_text(&self, target: &str, text: &str) -> Result<(), AdapterError> {
         let element = self.resolve_element(target)?;
         Self::require_enabled(&element, target)?;
-        Err(self.unsupported("type_text", Some(&element)))
+        let element_id = element.id.clone();
+        let value = self.call(METHOD_TYPE_TEXT, json!({ "id": element_id, "text": text }))?;
+        ensure_ok(&value, METHOD_TYPE_TEXT)?;
+        Ok(())
     }
 
     fn scroll(&self, target: Option<&str>, _delta: Rect) -> Result<(), AdapterError> {
@@ -431,6 +435,8 @@ mod tests {
         elements: Mutex<Vec<Value>>,
         calls: Mutex<Vec<(String, Value)>>,
         click_error: Mutex<Option<TransportError>>,
+        type_text_error: Mutex<Option<TransportError>>,
+        type_text_failure: Mutex<Option<String>>,
         screenshot_error: Mutex<Option<TransportError>>,
         screenshot_bytes: Mutex<Option<Vec<u8>>>,
         write_screenshot: Mutex<bool>,
@@ -442,6 +448,8 @@ mod tests {
                 elements: Mutex::new(elements),
                 calls: Mutex::new(Vec::new()),
                 click_error: Mutex::new(None),
+                type_text_error: Mutex::new(None),
+                type_text_failure: Mutex::new(None),
                 screenshot_error: Mutex::new(None),
                 screenshot_bytes: Mutex::new(Some(vec![
                     0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a,
@@ -471,6 +479,21 @@ mod tests {
                         return Err(error);
                     }
                     Ok(json!({"ok": true, "clicked": payload.get("id")}))
+                }
+                "type_text" => {
+                    if let Some(error) = self.type_text_error.lock().unwrap().clone() {
+                        return Err(error);
+                    }
+                    if let Some(error) = self.type_text_failure.lock().unwrap().clone() {
+                        return Ok(json!({"ok": false, "error": error}));
+                    }
+                    Ok(json!({
+                        "ok": true,
+                        "typed": {
+                            "id": payload.get("id"),
+                            "text": payload.get("text")
+                        }
+                    }))
                 }
                 "screenshot" => {
                     if let Some(error) = self.screenshot_error.lock().unwrap().clone() {
@@ -716,22 +739,166 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_capabilities_validate_target_then_fail_explicitly() {
+    fn type_text_resolves_selectors_to_full_renderer_id_with_text_payload() {
+        let renderer = FakeRenderer::new(sample_elements());
+        let adapter = RpcUiAdapter::with_default_screenshot_dir(renderer);
+        adapter.type_text("banana.demo_fly", "hello").unwrap();
+        adapter
+            .type_text("#remote:agent-banana/banana.panel:banana.demo_fly", "hello")
+            .unwrap();
+        adapter
+            .type_text(
+                "id:remote:agent-banana/banana.panel:banana.demo_fly",
+                "hello",
+            )
+            .unwrap();
+        adapter.type_text("node:banana.demo_fly", "hello").unwrap();
+        adapter
+            .type_text("node_id:banana.demo_fly", "hello")
+            .unwrap();
+        adapter.type_text("label:Demo fly", "hello").unwrap();
+        adapter.type_text("text:Demo fly", "hello").unwrap();
+
+        let calls = adapter.transport.calls();
+        let typed: Vec<_> = calls
+            .iter()
+            .filter(|(method, _)| method == "type_text")
+            .collect();
+        assert_eq!(typed.len(), 7);
+        for (_, payload) in typed {
+            assert_eq!(
+                payload.get("id").and_then(Value::as_str),
+                Some("remote:agent-banana/banana.panel:banana.demo_fly")
+            );
+            assert_eq!(payload.get("text").and_then(Value::as_str), Some("hello"));
+        }
+    }
+
+    #[test]
+    fn type_text_missing_disabled_and_ambiguous_targets_fail_before_rpc() {
         let renderer = FakeRenderer::new(sample_elements());
         let adapter = RpcUiAdapter::with_default_screenshot_dir(renderer);
 
-        let type_error = adapter.type_text("banana.demo_fly", "hello").unwrap_err();
-        assert_eq!(type_error.kind, AdapterErrorKind::Unsupported);
-        assert!(type_error.message.contains("type_text"));
-        assert!(type_error.message.contains("/ui/render/r-gpui"));
-
         let missing = adapter.type_text("banana.missing", "hello").unwrap_err();
+        assert_eq!(missing.kind, AdapterErrorKind::ElementNotFound);
+
+        let disabled = adapter.type_text("banana.cancel", "hello").unwrap_err();
+        assert_eq!(disabled.kind, AdapterErrorKind::ElementDisabled);
+
+        let empty = adapter.type_text("   ", "hello").unwrap_err();
+        assert_eq!(empty.kind, AdapterErrorKind::InvalidRequest);
+
+        let calls = adapter.transport.calls();
+        assert!(calls.iter().all(|(method, _)| method != "type_text"));
+
+        let renderer = FakeRenderer::new(vec![
+            json!({"id": "remote:a/s:dup", "node_id": "dup", "label": "Same"}),
+            json!({"id": "remote:b/s:dup", "node_id": "dup", "label": "Same"}),
+        ]);
+        let adapter = RpcUiAdapter::with_default_screenshot_dir(renderer);
+        let ambiguous = adapter.type_text("label:Same", "hello").unwrap_err();
+        assert_eq!(ambiguous.kind, AdapterErrorKind::AmbiguousElement);
+        let ambiguous = adapter.type_text("dup", "hello").unwrap_err();
+        assert_eq!(ambiguous.kind, AdapterErrorKind::AmbiguousElement);
+        let calls = adapter.transport.calls();
+        assert!(calls.iter().all(|(method, _)| method != "type_text"));
+    }
+
+    #[test]
+    fn type_text_success_returns_ok_and_ok_false_is_a_renderer_error() {
+        let renderer = FakeRenderer::new(sample_elements());
+        let adapter = RpcUiAdapter::with_default_screenshot_dir(renderer);
+        adapter.type_text("banana.demo_fly", "hello").unwrap();
+
+        let calls = adapter.transport.calls();
+        let (_, payload) = calls
+            .iter()
+            .find(|(method, _)| method == "type_text")
+            .unwrap();
+        assert_eq!(
+            payload.get("id").and_then(Value::as_str),
+            Some("remote:agent-banana/banana.panel:banana.demo_fly")
+        );
+        assert_eq!(payload.get("text").and_then(Value::as_str), Some("hello"));
+
+        let renderer = FakeRenderer::new(sample_elements());
+        *renderer.type_text_failure.lock().unwrap() = Some("widget rejected input".into());
+        let adapter = RpcUiAdapter::with_default_screenshot_dir(renderer);
+        let error = adapter.type_text("banana.demo_fly", "hello").unwrap_err();
+        assert_eq!(error.kind, AdapterErrorKind::RendererError);
+        assert!(error.message.contains("type_text failed"));
+        assert!(error.message.contains("widget rejected input"));
+    }
+
+    #[test]
+    fn type_text_rpc_errors_map_to_typed_adapter_errors() {
+        for (transport_error, expected) in [
+            (
+                TransportError::new("ELEMENT_NOT_EDITABLE", "element is not editable: x"),
+                AdapterErrorKind::ElementNotEditable,
+            ),
+            (
+                TransportError::new("ELEMENT_NOT_FOUND", "unknown element: x"),
+                AdapterErrorKind::ElementNotFound,
+            ),
+            (
+                TransportError::new("ELEMENT_DISABLED", "element is disabled: x"),
+                AdapterErrorKind::ElementDisabled,
+            ),
+            (
+                TransportError::new("BAD_REQUEST", "type_text requires a non-empty element id"),
+                AdapterErrorKind::InvalidRequest,
+            ),
+            (
+                TransportError::new("UNSUPPORTED", "text input is not supported"),
+                AdapterErrorKind::Unsupported,
+            ),
+            (
+                TransportError::new("TIMEOUT", "timed out waiting for UI thread"),
+                AdapterErrorKind::Timeout,
+            ),
+            (
+                TransportError::new("UNAVAILABLE", "embedded UI not started"),
+                AdapterErrorKind::RendererUnavailable,
+            ),
+            (
+                TransportError::new(
+                    "PERMISSION_DENIED",
+                    "plugin agent-ui called /ui/render/r-gpui",
+                ),
+                AdapterErrorKind::PermissionDenied,
+            ),
+        ] {
+            let renderer = FakeRenderer::new(sample_elements());
+            *renderer.type_text_error.lock().unwrap() = Some(transport_error);
+            let adapter = RpcUiAdapter::with_default_screenshot_dir(renderer);
+            let error = adapter.type_text("banana.demo_fly", "hello").unwrap_err();
+            assert_eq!(
+                error.kind, expected,
+                "unexpected mapping: {}",
+                error.message
+            );
+        }
+    }
+
+    #[test]
+    fn scroll_and_drag_validate_target_then_fail_unsupported_without_rpc() {
+        let renderer = FakeRenderer::new(sample_elements());
+        let adapter = RpcUiAdapter::with_default_screenshot_dir(renderer);
+        adapter.type_text("banana.demo_fly", "hello").unwrap();
+        let before = adapter.transport.calls().len();
+
+        let missing = adapter
+            .scroll(Some("banana.missing"), Rect::new(0.0, -120.0, 0.0, 0.0))
+            .unwrap_err();
         assert_eq!(missing.kind, AdapterErrorKind::ElementNotFound);
 
         let scroll_error = adapter
             .scroll(Some("banana.demo_fly"), Rect::new(0.0, -120.0, 0.0, 0.0))
             .unwrap_err();
         assert_eq!(scroll_error.kind, AdapterErrorKind::Unsupported);
+        assert!(scroll_error.message.contains("scroll"));
+        assert!(scroll_error.message.contains("/ui/render/r-gpui"));
         let viewport_error = adapter
             .scroll(None, Rect::new(0.0, -120.0, 0.0, 0.0))
             .unwrap_err();
@@ -743,6 +910,18 @@ mod tests {
         assert_eq!(drag_error.kind, AdapterErrorKind::Unsupported);
 
         let calls = adapter.transport.calls();
-        assert!(calls.iter().all(|(method, _)| method == "elements"));
+        assert!(calls
+            .iter()
+            .all(|(method, _)| method == "elements" || method == "type_text"));
+        assert!(
+            calls
+                .iter()
+                .filter(|(method, _)| method == "type_text")
+                .count()
+                == 1
+        );
+        assert!(calls.iter().all(|(method, _)| method != "scroll"));
+        assert!(calls.iter().all(|(method, _)| method != "drag"));
+        assert!(calls.len() >= before);
     }
 }

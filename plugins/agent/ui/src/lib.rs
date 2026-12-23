@@ -36,6 +36,7 @@ impl UiRendererTransport for HostRendererTransport {
         let method = match method {
             "elements" => rpc::imports::ui_render_r_gpui::ELEMENTS,
             "click" => rpc::imports::ui_render_r_gpui::CLICK,
+            "type_text" => rpc::imports::ui_render_r_gpui::TYPE_TEXT,
             "screenshot" => rpc::imports::ui_render_r_gpui::SCREENSHOT,
             other => {
                 return Err(TransportError::new(
@@ -111,6 +112,7 @@ fn adapter_error_code(error: &AdapterError) -> &'static str {
         AdapterErrorKind::InvalidRequest => "BAD_REQUEST",
         AdapterErrorKind::ElementNotFound => "ELEMENT_NOT_FOUND",
         AdapterErrorKind::ElementDisabled => "ELEMENT_DISABLED",
+        AdapterErrorKind::ElementNotEditable => "ELEMENT_NOT_EDITABLE",
         AdapterErrorKind::AmbiguousElement => "AMBIGUOUS_ELEMENT",
         AdapterErrorKind::Unsupported => "UNSUPPORTED",
         AdapterErrorKind::PermissionDenied => "PERMISSION_DENIED",
@@ -249,6 +251,7 @@ mod tests {
             (AdapterErrorKind::InvalidRequest, "BAD_REQUEST"),
             (AdapterErrorKind::ElementNotFound, "ELEMENT_NOT_FOUND"),
             (AdapterErrorKind::ElementDisabled, "ELEMENT_DISABLED"),
+            (AdapterErrorKind::ElementNotEditable, "ELEMENT_NOT_EDITABLE"),
             (AdapterErrorKind::AmbiguousElement, "AMBIGUOUS_ELEMENT"),
             (AdapterErrorKind::Unsupported, "UNSUPPORTED"),
             (AdapterErrorKind::PermissionDenied, "PERMISSION_DENIED"),
