@@ -13,7 +13,8 @@
 - 结构化 JSON 输出与 tool definitions / tool calls 适配；
 - 有边界的模型发现（`discover`）、分页、能力元数据合并与手动覆盖；
 - 统一的发送前出站 egress 脱敏网关（规则式、确定性、持久化占位符注册表、缓存前缀稳定）；
-- 把通用 chat 层适配为现有 `LlmProvider` 的 typed `ModelResponse` / `Plan` 契约。
+- 通用多轮 chat 接口（`ChatRequest`/`ChatResponse`，含原生 tool definitions / tool calls），`/agent/runtime` 的 Agent loop 通过 `/agent/model run` 使用它完成多轮工具调用；
+- 把通用 chat 层适配为现有 `LlmProvider` 的 typed `ModelResponse` / `Plan` 契约（`/agent/model complete` 保留，用于兼容与其他调用方）。
 
 不负责：UI 渲染、工具权限/确认策略、Agent 编排、持久化历史与压缩。核心 crate `agent-model` 不依赖 Clevis runtime、GPUI 或具体 UI 实现；只有 `plugins/agent/model` 包装 Clevis RPC 与配置字节。
 
@@ -65,7 +66,7 @@
 | `gemini.rs` | Google Gemini `WireAdapter` |
 | `provider.rs` | `ChatProvider` trait、`HttpProvider`（统一重试/取消/错误包装/错误脱敏）、`build_provider` |
 | `registry.rs` | `ProviderRegistry`、多路由选择、`ProviderListResponse`（不泄露密钥） |
-| `mock.rs` | 确定性 `MockProvider`（同时实现 `LlmProvider` 与 `ChatProvider`） |
+| `mock.rs` | 确定性 `MockProvider`（同时实现 `LlmProvider` 与 `ChatProvider`；后者在有 tools 时按 goal 确定性返回单条 tool call，并在 tool 结果后返回 `mock: completed`） |
 | `plan.rs` | `ProviderLlmAdapter`：`ModelRequest` ↔ `ChatRequest`、`banana_plan` JSON Schema、JSON/工具调用到 `ModelResponse` 的解析 |
 | `capabilities.rs` | `CapabilitySource` / `CapabilityValue` / `ModelCapabilities` / `ModelCapabilityOverride` / `ReasoningCapabilities` / `ThinkingBudgetRange` |
 | `catalog.rs` | 仓库内置离线能力目录（基于本地 pi-ai 数据整理，未知模型返回 `None`） |
@@ -243,16 +244,32 @@ URL 构造：
 - 取消：`CancelToken` 可在请求前、重试等待中、SSE 读取/事件间取消；阻塞 socket 读的取消感知受 `stream_idle_timeout_ms` 上界约束，超时后若 token 已取消返回 `cancelled`。
 - 错误映射：401/403→`auth`；429→`rate_limit`（body 明确 quota/balance 时 `quota`）；400/404/413/422→`invalid_request`（上下文超限措辞优先映射 `context_window_exceeded`，内容策略/拒答措辞映射 `content_refused`）；408→`timeout`；5xx→`server`；其他状态→`http_status`。支持 OpenAI/Responses `{error:{message,type,code}}`、Anthropic `{type:"error",error:{type,message}}`、Gemini `{error:{code,message,status}}` 错误体；`request-id`/`x-request-id`/`x-amzn-requestid`/`x-goog-request-id` 会写入错误诊断；错误信息中的 API key 与敏感 header 值统一替换为 `<redacted>`。
 
-## 7. 结构化输出与 typed Plan 适配
+## 7. 结构化输出、runtime run 与 typed Plan 适配
 
-- `ProviderLlmAdapter` 把现有 `ModelRequest`（goal/history/elements/tools）转为 `ChatRequest`：
+### runtime 的 ChatRequest 多轮路径
+
+- `/agent/runtime` 每轮调用 `/agent/model run`（`ChatRequest -> ChatResponse`）：`messages` 由 `/agent/context` 历史转换（system/user/assistant 文本、assistant `tool_calls`、带 `is_error` 的 tool 结果），`tools` 为 `/agent/tools list` 返回的当前 scope 工具定义（`normal` 6 个 UI 工具，`banana` 另加 3 个 `clevis.*`）；system prompt 包含 `Session`、`Preset`、可用工具与 UI elements JSON 快照。
+- 模型返回原生 `tool_calls` 时由 runtime 逐条执行并写入 context，再把 tool 结果带入下一轮；模型若只返回 JSON `Plan` 文本（可带 ```json 围栏），runtime 会回退合成 `plan_call_N` tool calls。
+- `ChatRequest` 增加可选元数据字段 `session_id`、`preset`（`Option<AgentPreset>`），仅用于本地调用方元数据，不会写入四种协议的 HTTP 请求体，也不影响 wire 映射。`ModelRequest`（typed plan 路径）增加可选 `session_id` 与带默认值 `normal` 的 `preset`；`ProviderLlmAdapter` 在存在 `session_id` 时会把 `Session: ...` / `Preset: ...` 追加到 plan prompt 的 user 消息中。两者均带 `#[serde(default)]`，旧调用方无需填写。
+
+### typed Plan 适配（`/agent/model complete`）
+
+- `ProviderLlmAdapter` 把 `ModelRequest`（goal/history/elements/tools，可选 session_id/preset）转为 `ChatRequest`：
   - system prompt 说明 Banana 只输出 typed plan JSON；
   - history 按 `ContextRole` 转为 system/user/assistant；Tool 历史转为 user 文本；
-  - 当前 goal、UI elements JSON、tools JSON 放入 user 消息；
+  - 当前 goal、UI elements JSON、tools JSON（以及可选 Session/Preset）放入 user 消息；
   - 附带 `tools` 定义与 `response_format = JsonSchema{name:"banana_plan", schema: plan_response_schema()}`；
   - 同时传递 tools 是为了在模型选择 tool_calls 时也能映射回 `Plan`。
 - 响应解析：优先使用 `response.tool_calls`（工具名映射 `list/click/type/scroll/drag/screenshot`，参数映射 target/text/delta/to），否则从文本提取 JSON（支持 ```json 代码围栏），先按 `ModelResponse` 解析，再回退到 `Plan`；非法 JSON/未知工具/非法参数返回结构化错误。
-- `MockProvider` 保持确定性：空配置或 `kind=mock` 时 `complete` 仍用 goal 关键字映射固定 `Plan`，`tokens` 仍返回确定性分块；通用 `run`/`stream_chat` 也返回确定性 `mock: ...` 文本与事件流。
+
+### MockProvider 行为
+
+- `LlmProvider::complete`（`/agent/model complete`）保持原有确定性：按 goal 关键字映射固定 `Plan`（`type` / `click`|`fly` / `scroll` / 其他 -> `list`），`tokens` 返回确定性分块。
+- `ChatProvider::complete`（`/agent/model run`）确定性：
+  - 无 tools（或最后一条消息不是 `User`/`Tool`）时返回文本 `mock: {last_user}`；
+  - tools 非空且最后一条消息为 `User` 时，按该消息文本（小写匹配）返回单条 tool call（`id = mock_call_1`）：含 `type` -> `type {"target":"banana.input","text":"hello from Banana"}`，含 `click` 或 `fly` -> `click {"target":"banana.button"}`，含 `scroll` -> `scroll {"target":"banana.viewport","delta":{...}}`，否则 `list {}`；如果选中的工具不在 `tools` 中，回退为 `tools[0]` + `{}`；
+  - tools 非空且最后一条消息为 `Tool` 时返回文本 `mock: completed`（结束循环）；
+  - `stream` 对 `complete` 结果按 8 字符分块输出 delta/usage/finish，并支持 `CancelToken`。
 
 ## 8. 模型发现与能力识别（`discover` RPC）
 
@@ -435,6 +452,8 @@ for p in context model ui tools banana runtime; do
 done
 # 真实 Clevis host + /common/storage e2e（可选，需要 release host 与 storage 插件产物）
 ./scripts/verify-model-egress.sh
+# 真实 Clevis host + mock HTTP 模型端到端（runtime 多轮循环；不调用真实外部 LLM API）
+./scripts/e2e-runtime.sh
 ```
 
 `crates/agent-model` 的 fixture 测试使用 `tests/support/mod.rs` 的本地 mock HTTP 服务器（`TcpListener`），不依赖真实 API key：
@@ -446,7 +465,7 @@ done
   - `tests/discovery.rs`（10 项）：四种协议列表接口与分页、能力合并/手动覆盖/未知字段、自动探测（含共享 `/v1/models` 形状识别与有界失败）、无列表端点、缺失 key、密钥/敏感 header 不泄露、无 model route 先发现；
   - `tests/egress.rs`（10 项）：四种协议非流式/流式请求体脱敏、重试字节一致、追加消息旧前缀 hash 不变、幂等与占位符保护、策略变更显式改变前缀且旧映射保留、reload/重启与跨进程一致、并发共享 store 单一映射、storage 不可用明确失败、配置解析与 Debug 脱敏。
 - 插件测试 6 项：空配置 Mock 兼容、mock run/stream_chat、配置注册表摘要不泄露密钥、非法配置/未知 kind fail-closed、无 model route 通过 `discover` 访问模型列表、egress 开启时缺 storage 显式失败且 provider summary 暴露 policy 元数据而不泄露盐/词表/规则。
-- 真实 host e2e：`scripts/verify-model-egress.sh` 加载 `/system/nexusdb`、`/common/storage` 与 `agent-model`，验证未授权显式 `EGRESS_FAILED`、四类规则命中、allowlist 保留、`providers` 策略诊断、storage key/payload 无明文、插件 reload 字节一致、host 重启后同一配置复用持久化映射、策略变更产生新前缀且旧 policy metadata 保留。
+- 真实 host e2e：`scripts/verify-model-egress.sh` 加载 `/system/nexusdb`、`/common/storage` 与 `agent-model`，验证未授权显式 `EGRESS_FAILED`、四类规则命中、allowlist 保留、`providers` 策略诊断、storage key/payload 无明文、插件 reload 字节一致、host 重启后同一配置复用持久化映射、策略变更产生新前缀且旧 policy metadata 保留。`scripts/e2e-runtime.sh` 用 mock HTTP 模型端到端覆盖 runtime 多轮工具调用、确认暂停/恢复、preset 过滤、session 隔离、provider 重试、超时、取消与重启后历史持久化。
 
 真实 API 调用不在仓库内提供脚本或测试；如需手动验证，请自行通过环境变量与插件配置设置 `api_key_env`，不要提交任何密钥或本地配置文件。
 

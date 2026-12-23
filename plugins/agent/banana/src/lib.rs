@@ -2,7 +2,7 @@
 #[path = "generated/rpc/mod.rs"]
 mod rpc;
 
-use agent_contracts::{AgentEvent, Point};
+use agent_contracts::{AgentEvent, AgentPreset, Point};
 use banana_core::{BananaMachine, BananaState};
 use clevis_plugin_sdk::{export_plugin, HostContext, Plugin};
 use clevis_rpc::{RpcError, RpcRequest};
@@ -53,6 +53,8 @@ struct BananaWorker {
     published: bool,
     last_error: Option<String>,
     last_published_signature: Option<String>,
+    last_session_id: Option<String>,
+    last_preset: Option<AgentPreset>,
 }
 
 impl BananaWorker {
@@ -64,6 +66,8 @@ impl BananaWorker {
             published: false,
             last_error: None,
             last_published_signature: None,
+            last_session_id: None,
+            last_preset: None,
         }
     }
 
@@ -135,16 +139,20 @@ impl BananaWorker {
             "thought": self.machine.thought(),
             "published": self.published,
             "last_error": self.last_error,
+            "session_id": self.last_session_id.as_deref(),
+            "preset": self.last_preset,
             "renderer": "/ui/render/r-gpui",
             "transport": "/ui/bridge"
         })
     }
 
     fn apply_event(&mut self, event: AgentEvent) -> Result<(), String> {
+        self.last_session_id = event.session_id().map(str::to_string);
+        self.last_preset = Some(event.preset());
         let result = match event {
-            AgentEvent::Thinking { goal } => self.machine.think(goal),
-            AgentEvent::Flying { target, action } => self.machine.fly_to(target, 0.65, action),
-            AgentEvent::Acting { action } => {
+            AgentEvent::Thinking { goal, .. } => self.machine.think(goal),
+            AgentEvent::Flying { target, action, .. } => self.machine.fly_to(target, 0.65, action),
+            AgentEvent::Acting { action, .. } => {
                 if matches!(self.machine.state(), BananaState::Flying { .. }) {
                     self.machine.tick(1.0);
                 }
@@ -154,11 +162,11 @@ impl BananaWorker {
                     Ok(())
                 }
             }
-            AgentEvent::Idle => {
+            AgentEvent::Idle { .. } => {
                 self.machine.cancel();
                 Ok(())
             }
-            AgentEvent::Failed { error } => {
+            AgentEvent::Failed { error, .. } => {
                 self.last_error = Some(error);
                 self.machine.cancel();
                 Ok(())

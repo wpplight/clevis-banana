@@ -2,10 +2,10 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0xde4fe2ba899f3876;
+pub const INTERFACE_HASH: u64 = 0x4f5e9a9a43e210ff;
 pub const PLUGIN_ID: &str = "agent-runtime";
 pub const PLUGIN_VERSION: &str = "0.1.0";
-pub const PLUGIN_DESCRIPTION: &str = "Agent runtime plugin orchestrating context history, model planning, tool execution and Banana events through declared RPC imports";
+pub const PLUGIN_DESCRIPTION: &str = "Agent runtime plugin running a real multi-turn Agent loop over model, context, tools and Banana events with session/preset scope, structured status and cancellation";
 
 pub mod imports {
     pub mod agent_context {
@@ -36,15 +36,22 @@ pub mod imports {
         pub const PATH: &str = "/agent/model";
         pub const VERSION: u32 = 1;
         pub const OPTIONAL: bool = false;
-        pub const DESCRIPTION: &str = "Model provider service used to turn goals and context into typed plans";
+        pub const DESCRIPTION: &str = "Model provider service used to turn goals and context into typed plans and tool-calling chat runs";
         pub const COMPLETE: &str = "complete";
         pub const COMPLETE_KIND: &str = "rpc";
+        pub const RUN: &str = "run";
+        pub const RUN_KIND: &str = "rpc";
         pub struct Client<'a> { host: &'a clevis_plugin_sdk::HostContext }
         impl<'a> Client<'a> {
             pub fn new(host: &'a clevis_plugin_sdk::HostContext) -> Self { Self { host } }
             pub fn complete(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
                 let payload = payload;
                 let reply = self.host.invoke(PATH, COMPLETE, payload)?;
+                Ok(reply)
+            }
+            pub fn run(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, RUN, payload)?;
                 Ok(reply)
             }
         }
@@ -96,10 +103,12 @@ pub mod provides {
     pub mod agent_runtime {
         pub const PATH: &str = "/agent/runtime";
         pub const VERSION: u32 = 1;
-        pub const DESCRIPTION: &str = "Runtime service that runs the multi-plugin mock Agent loop and reports orchestration status";
+        pub const DESCRIPTION: &str = "Runtime service that runs the real multi-turn Agent loop with session/preset scope, structured status, confirmation and cancellation";
         pub const RUN: &str = "run";
         pub const RUN_KIND: &str = "rpc";
         pub const STATUS: &str = "status";
         pub const STATUS_KIND: &str = "rpc";
+        pub const CANCEL: &str = "cancel";
+        pub const CANCEL_KIND: &str = "rpc";
     }
 }

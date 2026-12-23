@@ -265,6 +265,12 @@ pub struct ChatRequest {
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
     pub extra_body: Option<Value>,
+    /// Optional runtime session scope for callers; never sent to providers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Optional preset scope for callers; never sent to providers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<agent_contracts::AgentPreset>,
 }
 
 /// How a response stopped.

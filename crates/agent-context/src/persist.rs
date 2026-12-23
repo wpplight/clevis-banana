@@ -9,7 +9,7 @@ use agent_contracts::{
 
 use crate::compaction::CompactionPolicy;
 use crate::error::ContextError;
-use crate::session::{validate_request_id, validate_session_id, SessionState};
+use crate::session::{validate_request_id, validate_session_id, EntryMetadata, SessionState};
 use crate::store::{snapshot_bytes_from_sessions, snapshot_sessions_from_json_bytes};
 
 /// Legacy whole-plugin host-state snapshot key (original schema 1 format).
@@ -142,7 +142,8 @@ impl<S: KeyValueState> PersistentContext<S> {
         let mut session = self
             .load_session(&request.session_id)?
             .unwrap_or_else(|| SessionState::new(request.session_id.clone()));
-        let outcome = session.append(request.role, request.content, &self.policy);
+        let metadata = EntryMetadata::from_append_request(&request);
+        let outcome = session.append(request.role, request.content, metadata, &self.policy);
         self.save_session(&session)?;
         Ok(ContextAppendResponse {
             sequence: outcome.sequence,
@@ -160,10 +161,12 @@ impl<S: KeyValueState> PersistentContext<S> {
         let mut session = self
             .load_session(&request.session_id)?
             .unwrap_or_else(|| SessionState::new(request.session_id.clone()));
+        let metadata = EntryMetadata::from_append_once_request(&request);
         let outcome = session.append_once(
             &request.request_id,
             request.role,
             &request.content,
+            metadata,
             &self.policy,
         )?;
         if !outcome.duplicate {

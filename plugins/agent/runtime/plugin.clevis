@@ -1,8 +1,8 @@
 plugin agent-runtime 0.1.0
-description Agent runtime plugin orchestrating context history, model planning, tool execution and Banana events through declared RPC imports
+description Agent runtime plugin running a real multi-turn Agent loop over model, context, tools and Banana events with session/preset scope, structured status and cancellation
 mount /agent/runtime
 state 1
-concurrency 1
+concurrency 2
 backend native
 build cargo
 artifact libclevis_agent_runtime.so
@@ -14,8 +14,9 @@ import /agent/context 1 {
 }
 
 import /agent/model 1 {
-  description Model provider service used to turn goals and context into typed plans
+  description Model provider service used to turn goals and context into typed plans and tool-calling chat runs
   rpc complete(bytes) -> bytes
+  rpc run(bytes) -> bytes
 }
 
 import /agent/tools 1 {
@@ -30,7 +31,8 @@ import /ui/agent-banana 1 {
 }
 
 provide /agent/runtime 1 {
-  description Runtime service that runs the multi-plugin mock Agent loop and reports orchestration status
+  description Runtime service that runs the real multi-turn Agent loop with session/preset scope, structured status, confirmation and cancellation
   rpc run(bytes) -> bytes
   rpc status(bytes) -> bytes
+  rpc cancel(bytes) -> bytes
 }

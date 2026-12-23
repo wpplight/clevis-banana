@@ -61,10 +61,15 @@ required-field checks.
   existing runtime producers remain source-compatible.
 - Executing a known tool outside the request preset fails closed with
   `TOOL_NOT_ALLOWED` and an audit `denied` record.
-- Desktop/session wiring that passes the Banana singleton session's `banana`
-  preset into tools is follow-up work outside this task; current legacy
-  runtime/model calls default to `normal`. The RPC and core APIs are ready for
-  the session registry to pass scope.
+- `/agent/runtime` now passes `session_id` and `preset` from `RunRequest` on
+  every `/agent/tools list` and `/agent/tools execute` call; normal sessions
+  (the default) only ever receive the six UI tools, and a model requesting
+  `clevis.*` there is denied with `TOOL_NOT_ALLOWED` (runtime status `denied`).
+  Runtime also enforces the fixed singleton rule before calling tools:
+  `preset=banana` is accepted only for `session_id == "banana-singleton"`;
+  any other session returns a structured denial without port calls. Desktop
+  singleton session registration/workspace UI is still not implemented; the
+  scope passing itself is live.
 
 ## Policy and confirmation
 
@@ -211,6 +216,7 @@ cargo check --workspace
 cargo test --workspace
 cargo build --release --workspace
 CLEVIS_ROOT=/path/to/clevis ./scripts/e2e-agent-ui.sh
+./scripts/e2e-runtime.sh
 ```
 
 The e2e script verifies normal (6) vs banana (9) tool lists, schema presence,
@@ -220,3 +226,9 @@ click through `/agent/tools -> /agent/ui -> /ui/render/r-gpui` (Banana reaches
 `TOOL_NOT_ALLOWED` for normal-scope clevis tools, `GATEWAY_UNAVAILABLE` for
 banana discover and confirmed invoke without a provider, and audit events with
 caller/tool/target/outcome/error fields.
+
+`scripts/e2e-runtime.sh` drives the full runtime loop on a real Clevis host with
+a mock HTTP model provider: multi-turn tool calls, confirmation pause/resume,
+preset filtering, session isolation, provider retry, timeout, cancellation and
+history persistence across restart. It complements the direct `/agent/tools`
+checks above by exercising the same registry through runtime scope propagation.

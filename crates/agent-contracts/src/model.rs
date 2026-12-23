@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{ContextEntry, Rect, ToolSchema, UiElement};
+use crate::{AgentPreset, ContextEntry, Rect, ToolSchema, UiElement};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -117,6 +117,10 @@ pub struct ModelRequest {
     pub history: Vec<ContextEntry>,
     pub elements: Vec<UiElement>,
     pub tools: Vec<ToolSchema>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub preset: AgentPreset,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -861,6 +861,11 @@ fn plan_adapter_uses_structured_output_and_handles_tool_calls() {
             sequence: 1,
             role: ContextRole::User,
             content: "earlier".into(),
+            preset: None,
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            is_error: None,
         }],
         elements: vec![UiElement {
             id: "banana.button".into(),
@@ -875,6 +880,8 @@ fn plan_adapter_uses_structured_output_and_handles_tool_calls() {
             input_schema: json!({"type": "object"}),
             risk: ToolRisk::Navigate,
         }],
+        session_id: Some("demo".into()),
+        preset: agent_contracts::AgentPreset::Banana,
     };
     let first = agent_model::LlmProvider::complete(&adapter, &request).unwrap();
     let second = agent_model::LlmProvider::complete(&adapter, &request).unwrap();

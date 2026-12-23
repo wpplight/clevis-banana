@@ -31,6 +31,7 @@ agent-model = { path = "crates/agent-model" }
 agent-tools = { path = "crates/agent-tools" }
 agent-ui = { path = "crates/agent-ui" }
 banana-core = { path = "crates/banana-core" }
+agent-runtime = { path = "crates/agent-runtime" }
 # Clevis baseline with plugin bundle and settings-page shell support.
 clevis-plugin-sdk = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "898ec5e21a6a597823301d363df19fce586c5ce6" }
 clevis-rpc = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "898ec5e21a6a597823301d363df19fce586c5ce6" }
