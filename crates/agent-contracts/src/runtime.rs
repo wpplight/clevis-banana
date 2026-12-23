@@ -22,6 +22,10 @@ pub struct RunRequest {
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub resume: bool,
+    /// Cancel pending confirmation tool calls instead of executing them.
+    /// Requires `resume=true`.
+    #[serde(default)]
+    pub cancel_pending: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
