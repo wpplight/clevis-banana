@@ -22,7 +22,7 @@
 
 ### dsh
 
-本地基线：`/home/wpp/nexus/Nexus-Terminal/dsh`。
+本地基线：本地检出的 dsh 仓库（路径因人而异）。
 
 - `packages/llm/llm-pi-ai/src/provider.ts` 的 `PROTOCOLS` 表明确列出四种协议：`openai-completions`、`openai-responses`、`anthropic-messages`、`google-generative-ai`。
 - `packages/llm/llm-pi-ai/README.md` 与 `docs/subsystems/llm-streaming.md` 定义了 provider-neutral message/content block、`StreamChunk`、disjoint token usage、错误码、重试策略与 replay 语义。
@@ -31,7 +31,7 @@
 
 ### mcode（MiniMax Code 0.7.0 bundle）
 
-本地 bundle：`/home/wpp/.minimax-code/releases/0.7.0/lib/node_modules/@minimax-ai/code/chunks/`。
+本地 bundle：MiniMax Code 0.7.0 安装目录下的 `chunks/` 目录。
 
 - `openai-completions-FMG2POHB.js` + `chunk-FAL4W222.js`：OpenAI-compatible Chat Completions 请求映射。
 - `openai-responses-JZX3667C.js` + `chunk-ZB5OYWRJ.js`：OpenAI Responses 请求映射（`input` items、`function_call`/`function_call_output`、`tools` 扁平结构、`max_output_tokens`、`reasoning`、`store:false`、SSE `response.*` 事件）。
@@ -454,6 +454,8 @@ done
 ./scripts/verify-model-egress.sh
 # 真实 Clevis host + mock HTTP 模型端到端（runtime 多轮循环；不调用真实外部 LLM API）
 ./scripts/e2e-runtime.sh
+# 本地 magpie 真实模型端到端（隔离配置，无凭证；需要本地 magpie 网关）
+./scripts/e2e-magpie-chat.sh
 ```
 
 `crates/agent-model` 的 fixture 测试使用 `tests/support/mod.rs` 的本地 mock HTTP 服务器（`TcpListener`），不依赖真实 API key：
@@ -465,9 +467,31 @@ done
   - `tests/discovery.rs`（10 项）：四种协议列表接口与分页、能力合并/手动覆盖/未知字段、自动探测（含共享 `/v1/models` 形状识别与有界失败）、无列表端点、缺失 key、密钥/敏感 header 不泄露、无 model route 先发现；
   - `tests/egress.rs`（10 项）：四种协议非流式/流式请求体脱敏、重试字节一致、追加消息旧前缀 hash 不变、幂等与占位符保护、策略变更显式改变前缀且旧映射保留、reload/重启与跨进程一致、并发共享 store 单一映射、storage 不可用明确失败、配置解析与 Debug 脱敏。
 - 插件测试 6 项：空配置 Mock 兼容、mock run/stream_chat、配置注册表摘要不泄露密钥、非法配置/未知 kind fail-closed、无 model route 通过 `discover` 访问模型列表、egress 开启时缺 storage 显式失败且 provider summary 暴露 policy 元数据而不泄露盐/词表/规则。
-- 真实 host e2e：`scripts/verify-model-egress.sh` 加载 `/system/nexusdb`、`/common/storage` 与 `agent-model`，验证未授权显式 `EGRESS_FAILED`、四类规则命中、allowlist 保留、`providers` 策略诊断、storage key/payload 无明文、插件 reload 字节一致、host 重启后同一配置复用持久化映射、策略变更产生新前缀且旧 policy metadata 保留。`scripts/e2e-runtime.sh` 用 mock HTTP 模型端到端覆盖 runtime 多轮工具调用、确认暂停/恢复、preset 过滤、session 隔离、provider 重试、超时、取消与重启后历史持久化。
+- 真实 host e2e：`scripts/verify-model-egress.sh` 加载 `/system/nexusdb`、`/common/storage` 与 `agent-model`，验证未授权显式 `EGRESS_FAILED`、四类规则命中、allowlist 保留、`providers` 策略诊断、storage key/payload 无明文、插件 reload 字节一致、host 重启后同一配置复用持久化映射、策略变更产生新前缀且旧 policy metadata 保留。`scripts/e2e-runtime.sh` 用 mock HTTP 模型端到端覆盖 runtime 多轮工具调用、确认暂停/恢复、preset 过滤、session 隔离、provider 重试、超时、取消与重启后历史持久化；`scripts/e2e-magpie-chat.sh` 通过本地 magpie 网关跑真实模型 tool call + 最终回答（隔离 host 配置、无凭证存储）。
 
-真实 API 调用不在仓库内提供脚本或测试；如需手动验证，请自行通过环境变量与插件配置设置 `api_key_env`，不要提交任何密钥或本地配置文件。
+仓库不包含云端真实 API 密钥或测试；本地 magpie 真实模型联调由 `scripts/e2e-magpie-chat.sh` 提供（见下节）。如需手动验证，请通过隔离 host 的插件配置设置 `api_key_env`，不要提交任何密钥或本地配置文件。
+
+### 本地 magpie 真实模型 e2e 调试（隔离配置，不使用凭证）
+
+- 本地 magpie 网关（探测默认 `http://127.0.0.1:3425/v1`；`GET /v1/models` 无认证返回模型列表）可作为 `/agent/model` 的 OpenAI Chat Completions 网关，用于真实模型联调；不会修改 `~/.config/magpie` 或全局 Clevis 配置。
+- 先无认证探测模型列表：
+
+  ```bash
+  curl -s http://127.0.0.1:3425/v1/models | python3 -m json.tool | head -40
+  ```
+
+  确认目标模型存在且 `tool_call` 为 true（脚本默认 `opencode-go/deepseek-v4.1-flash-free`，可用 `MAGPIE_MODEL` 覆盖）。
+- `scripts/e2e-magpie-chat.sh` 在临时 `.clevis-magpie-e2e` 运行目录启动隔离 host，通过 `clevis config set agent-model --json ...` 写入仅该隔离 data_dir 生效的配置：kind `openai_chat_completions`、base_url `http://127.0.0.1:3425/v1`、model、timeout 120000、retry 0，以及 `api_key_env: "CLEVIS_LOCAL_MAGPIE_KEY"`。magpie 本身无需认证，但 OpenAI 适配器要求 auth header；脚本仅向该 host 进程环境注入非敏感占位值，不打印、不写入任何真实密钥，也不读取全局凭证；配置文件/证据只记录环境变量名 `api_key_source: "env:CLEVIS_LOCAL_MAGPIE_KEY"` 和 `has_api_key: true`，不包含占位值。
+- 端到端覆盖：`/agent/model providers` 路由摘要（不含密钥值）→ home 面 `banana.input` 提交真实模型提示 → runtime 必须调用 `list` 工具并收到 ok 工具结果 → 真实模型最终回答（非 `mock: completed`）→ `/agent/context` 历史与 `/agent/tools audit` ok 事件 → home surface 展示与 3456x2096 非黑截图。证据输出到 `artifacts/magpie-chat/`（`magpie-models.json`, `providers.json`, `model-config.json`, `history-final.json`, `audit-final.json`, `model-tool-evidence.json`, `magpie-home-chat.png` 等）。若网关不可达，脚本写入 `magpie-unavailable.json` 并明确失败，不会回退到 mock。
+- 运行：
+
+  ```bash
+  cargo build --release --workspace
+  export DISPLAY=:0
+  ./scripts/e2e-magpie-chat.sh
+  # 可选覆盖：MAGPIE_URL=http://127.0.0.1:3425/v1 MAGPIE_MODEL=<tool_call 模型> ./scripts/e2e-magpie-chat.sh
+  ```
+- 手动调试：在临时 host 上用 `clevis config set agent-model --file <隔离 JSON> --socket <temp socket>` 配置同一 JSON，`/agent/model providers` 检查路由（只返回摘要），再从 home 聊天入口提交；不要把任何真实密钥写入仓库或全局用户配置。
 
 ## 11. 未完成项与已知限制
 

@@ -113,6 +113,7 @@ impl ToolError {
                     AdapterErrorKind::InvalidRequest => "BAD_REQUEST",
                     AdapterErrorKind::ElementNotFound => "ELEMENT_NOT_FOUND",
                     AdapterErrorKind::ElementDisabled => "ELEMENT_DISABLED",
+                    AdapterErrorKind::ElementNotEditable => "ELEMENT_NOT_EDITABLE",
                     AdapterErrorKind::AmbiguousElement => "AMBIGUOUS_ELEMENT",
                     AdapterErrorKind::Unsupported => "UNSUPPORTED",
                     AdapterErrorKind::PermissionDenied => "PERMISSION_DENIED",
@@ -1345,6 +1346,29 @@ mod tests {
         assert_eq!(
             events.last().unwrap().error_code.as_deref(),
             Some("UNSUPPORTED")
+        );
+    }
+
+    #[test]
+    fn adapter_element_not_editable_maps_to_stable_code() {
+        let adapter = Arc::new(TestAdapter::demo());
+        *adapter.type_error.lock().unwrap() = Some(AdapterError::new(
+            AdapterErrorKind::ElementNotEditable,
+            "element is not editable: banana.input",
+        ));
+        let registry = ToolRegistry::new(Box::new(SharedAdapter(adapter.clone())));
+        let error = registry
+            .execute(ToolCall {
+                name: "type".into(),
+                arguments: json!({"target": "banana.input", "text": "hi"}),
+                confirmed: true,
+            })
+            .unwrap_err();
+        assert_eq!(error.code(), "ELEMENT_NOT_EDITABLE");
+        let events = registry.all_audit_events();
+        assert_eq!(
+            events.last().unwrap().error_code.as_deref(),
+            Some("ELEMENT_NOT_EDITABLE")
         );
     }
 

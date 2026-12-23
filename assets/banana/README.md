@@ -2,6 +2,7 @@
 
 - `banana.svg`：可缩放矢量源文件，`viewBox="0 0 1024 1024"`，透明背景。
 - `banana.png`：由 Inkscape 从 `banana.svg` 实际导出的 1024×1024 透明 PNG 预览。
+- `banana-512.png`：由 `banana.png` 等比缩小到 512×512 的无损同色副本（仅缩放，不重画、不改配色），用于 clevis-ui 96 KiB 内联 PNG 上限（61757 字节）；SVG 仍为矢量源文件，窗口内香蕉入口直接内联 `banana.svg`。
 
 ## 造型与风格
 

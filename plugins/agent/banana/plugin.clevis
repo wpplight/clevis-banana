@@ -1,5 +1,5 @@
 plugin agent-banana 0.1.0
-description Banana agent plugin owning the mascot state machine, flight animation, UI surface and page-operation events
+description Banana super-agent coordinator owning the Codex-style three-column home UI, workspace/session sidebar, direct chat, context panel and runtime coordination
 mount /ui/agent-banana
 state 1
 concurrency 1
@@ -7,14 +7,41 @@ backend native
 build cargo
 artifact libclevis_agent_banana.so
 
+import /agent/runtime 1 {
+  description Runtime agent loop service used by Banana chat submission, confirmation resume and cancellation
+  rpc run(bytes) -> bytes
+  rpc cancel(bytes) -> bytes
+}
+
+import /agent/context 1 {
+  description Persistent session context history used to restore and display Banana chat history
+  rpc history(bytes) -> bytes
+}
+
+import /agent/workspace 1 {
+  description Workspace and session registry used to list project workspaces and normal sessions, create normal sessions and ensure the persistent banana-singleton session exists
+  rpc workspace_list(bytes) -> bytes
+  rpc session_create(bytes) -> bytes
+  rpc session_list(bytes) -> bytes
+  rpc singleton_register(bytes) -> bytes
+}
+
+import /ui/agent-banana-state 1 {
+  description Banana mascot state service receiving runtime events and serving status, direct flight and cancellation
+  rpc status(bytes) -> bytes
+  rpc event(bytes) -> bytes
+  rpc fly_to(bytes) -> bytes
+  rpc cancel(bytes) -> bytes
+}
+
 import /ui/bridge 1 optional {
-  description Optional UI bridge used to publish the Banana status surface and remove it on deactivation
+  description Optional UI bridge used to publish the Banana chat and mascot surface and remove it on deactivation
   rpc publish(bytes) -> bytes
   rpc remove(bytes) -> bytes
 }
 
 provide /ui/agent-banana 1 {
-  description Banana service for status, runtime events, directed flight, cancellation and UI callbacks
+  description Banana chat coordinator and UI callback service with status, runtime event delegation, directed flight, cancellation and UI actions
   rpc status(bytes) -> bytes
   rpc event(bytes) -> bytes
   rpc fly_to(bytes) -> bytes

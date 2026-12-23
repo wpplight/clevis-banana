@@ -5,6 +5,7 @@ pub enum AdapterErrorKind {
     InvalidRequest,
     ElementNotFound,
     ElementDisabled,
+    ElementNotEditable,
     AmbiguousElement,
     Unsupported,
     PermissionDenied,
@@ -106,6 +107,7 @@ fn classify_rpc(code: Option<&str>, message: &str) -> AdapterErrorKind {
         }
         Some("ELEMENT_NOT_FOUND") => AdapterErrorKind::ElementNotFound,
         Some("ELEMENT_DISABLED" | "DISABLED") => AdapterErrorKind::ElementDisabled,
+        Some("ELEMENT_NOT_EDITABLE") => AdapterErrorKind::ElementNotEditable,
         Some("AMBIGUOUS_ELEMENT") => AdapterErrorKind::AmbiguousElement,
         Some("UNSUPPORTED" | "NOT_SUPPORTED") => AdapterErrorKind::Unsupported,
         Some("IO_ERROR" | "IO") => AdapterErrorKind::Io,
@@ -199,5 +201,16 @@ mod tests {
 
         let unavailable = AdapterError::from_rpc(Some("UNAVAILABLE"), "embedded UI not started");
         assert_eq!(unavailable.kind, AdapterErrorKind::RendererUnavailable);
+
+        let not_editable = AdapterError::from_rpc(
+            Some("ELEMENT_NOT_EDITABLE"),
+            "element is not editable: banana.button",
+        );
+        assert_eq!(not_editable.kind, AdapterErrorKind::ElementNotEditable);
+        assert_eq!(
+            AdapterError::parse_rpc_text("ELEMENT_NOT_EDITABLE: element is not editable: remote:x")
+                .kind,
+            AdapterErrorKind::ElementNotEditable
+        );
     }
 }

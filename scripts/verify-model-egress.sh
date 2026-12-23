@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 CARGO="${CARGO:-cargo}"
-CLEVIS_REPO="${CLEVIS_REPO:-/home/wpp/nexus/clevis}"
+CLEVIS_REPO="${CLEVIS_REPO:?CLEVIS_REPO must point at a Clevis checkout with release binaries}"
 CLEVIS="${CLEVIS_BIN:-$CLEVIS_REPO/target/release/clevis}"
 CLEVIS_HOST="${CLEVIS_HOST_BIN:-$CLEVIS_REPO/target/release/clevis-host}"
 RUN_DIR="$ROOT/.clevis-model-egress"

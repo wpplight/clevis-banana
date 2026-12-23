@@ -185,6 +185,16 @@ pub fn run_agent_loop<C: ContextPort, M: ModelPort, T: ToolsPort, B: BananaPort>
             false,
         ));
     }
+    if request.cancel_pending && !request.resume {
+        return Ok(structured_response(
+            &request,
+            RunStatus::Error,
+            "BAD_REQUEST",
+            "cancel_pending requires resume=true",
+            false,
+            false,
+        ));
+    }
     if request.preset == AgentPreset::Banana && request.session_id != BANANA_SINGLETON_SESSION_ID {
         return Ok(structured_response(
             &request,
@@ -240,6 +250,64 @@ pub fn run_agent_loop<C: ContextPort, M: ModelPort, T: ToolsPort, B: BananaPort>
     };
 
     let pending_calls = pending_tool_calls(&history_entries);
+    if request.resume && request.cancel_pending {
+        if pending_calls.is_empty() {
+            let state = RunState::new(session_id, effective_goal, preset);
+            return fail_with_event(
+                banana,
+                state,
+                RunStatus::Error,
+                failure(
+                    "INVALID_RESUME",
+                    "cannot cancel pending confirmation: session has no pending tool calls",
+                    None,
+                    false,
+                ),
+                false,
+                None,
+            );
+        }
+        for call in &pending_calls {
+            let content = serde_json::to_string(&json!({
+                "ok": false,
+                "error": {
+                    "code": "CONFIRMATION_CANCELLED",
+                    "message": "pending tool call cancelled by user confirmation",
+                }
+            }))
+            .unwrap_or_else(|_| "{}".into());
+            let append = ContextAppendRequest {
+                session_id: session_id.clone(),
+                role: ContextRole::Tool,
+                content,
+                preset: Some(preset),
+                name: Some(call.name.clone()),
+                tool_call_id: Some(call.id.clone()),
+                tool_calls: None,
+                is_error: Some(true),
+            };
+            if let Err(error) = context.append(append) {
+                let state = RunState::new(session_id, effective_goal, preset);
+                return fail_with_event(
+                    banana,
+                    state,
+                    RunStatus::Error,
+                    failure(error.code, error.message, None, true),
+                    true,
+                    None,
+                );
+            }
+        }
+        let state = RunState::new(session_id, effective_goal, preset);
+        return fail_with_event(
+            banana,
+            state,
+            RunStatus::Cancelled,
+            failure("CANCELLED", "confirmation cancelled by user", None, true),
+            true,
+            None,
+        );
+    }
     if request.resume {
         if pending_calls.is_empty() {
             let last_role = history_entries.last().map(|entry| entry.role);
@@ -1486,6 +1554,7 @@ mod tests {
             max_steps: None,
             timeout_ms: None,
             resume: false,
+            cancel_pending: false,
         }
     }
 
@@ -1498,6 +1567,7 @@ mod tests {
             max_steps: None,
             timeout_ms: None,
             resume: true,
+            cancel_pending: false,
         }
     }
 
@@ -1654,6 +1724,54 @@ mod tests {
         assert_eq!(tool_entry.is_error, Some(false));
         assert_eq!(entries[3].role, ContextRole::Assistant);
         assert_eq!(entries[3].content, "mock: completed");
+    }
+
+    #[test]
+    fn pending_confirmation_can_be_cancelled_with_cancel_pending() {
+        let adapter = Arc::new(MemoryUiAdapter::demo());
+        let mut runtime = MockAgentRuntime {
+            tools: ToolRegistry::new(Box::new(SharedAdapter(Arc::clone(&adapter)))),
+            ..Default::default()
+        };
+        let paused = runtime.run(request("demo", "type into input")).unwrap();
+        assert_eq!(paused.status, RunStatus::AwaitingConfirmation);
+        assert_eq!(paused.pending_confirmation.as_ref().unwrap().len(), 1);
+
+        let cancelled = runtime
+            .run(RunRequest {
+                session_id: "demo".into(),
+                goal: String::new(),
+                confirmed: false,
+                preset: AgentPreset::Normal,
+                max_steps: None,
+                timeout_ms: None,
+                resume: true,
+                cancel_pending: true,
+            })
+            .unwrap();
+        assert_eq!(cancelled.status, RunStatus::Cancelled);
+        assert!(cancelled.resumable);
+        assert!(cancelled.pending_confirmation.is_none());
+        let failure = cancelled.error.as_ref().unwrap();
+        assert_eq!(failure.code, "CANCELLED");
+        assert!(cancelled
+            .events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Failed { .. })));
+        assert!(adapter.typed.lock().unwrap().is_empty());
+        let entries = history(&runtime.context, "demo");
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[2].role, ContextRole::Tool);
+        assert_eq!(entries[2].tool_call_id.as_deref(), Some("mock_call_1"));
+        assert_eq!(entries[2].is_error, Some(true));
+        let tool_error: Value = serde_json::from_str(&entries[2].content).unwrap();
+        assert_eq!(tool_error["error"]["code"], "CONFIRMATION_CANCELLED");
+
+        // The session is usable again after the cancellation.
+        let next = runtime.run(request("demo", "click banana.button")).unwrap();
+        assert_eq!(next.status, RunStatus::Completed);
+        assert_eq!(next.answer.as_deref(), Some("mock: completed"));
+        assert_eq!(adapter.clicks.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -2388,6 +2506,46 @@ mod tests {
         assert!(response.events.is_empty());
 
         let config = RuntimeConfig::default();
+        let response = run_loop(
+            &mut store,
+            &mut model,
+            &mut registry,
+            &mut banana,
+            &config,
+            RunRequest {
+                cancel_pending: true,
+                ..request("demo", "click")
+            },
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(response.status, RunStatus::Error);
+        assert_eq!(response.error.as_ref().unwrap().code, "BAD_REQUEST");
+        assert!(!response.resumable);
+        assert!(response.events.is_empty());
+
+        let response = run_loop(
+            &mut store,
+            &mut model,
+            &mut registry,
+            &mut banana,
+            &config,
+            RunRequest {
+                cancel_pending: true,
+                ..resume_request("empty-session")
+            },
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(response.status, RunStatus::Error);
+        assert_eq!(response.error.as_ref().unwrap().code, "INVALID_RESUME");
+        assert!(!response.resumable);
+        assert!(response
+            .events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Failed { .. })));
+        assert!(model.requests.is_empty());
+        banana.events.clear();
         let response = run_loop(
             &mut store,
             &mut model,

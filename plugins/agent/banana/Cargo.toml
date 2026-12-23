@@ -9,7 +9,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 agent-contracts.workspace = true
-banana-core.workspace = true
 clevis-plugin-sdk.workspace = true
 clevis-rpc.workspace = true
 clevis-ui.workspace = true

@@ -19,9 +19,10 @@ mkdir -p "$RUN_DIR"
 "$CARGO" fmt --check
 
 if command -v "$CLEVIS" >/dev/null 2>&1; then
-  for p in context model ui tools banana runtime; do
+  for p in context model ui tools workspace banana-state banana runtime; do
     "$CLEVIS" rpc check "plugins/agent/$p"
   done
+  "$CLEVIS" rpc check .
 else
   echo "CLEVIS CLI not found; skipped rpc checks" >&2
 fi
@@ -29,7 +30,7 @@ fi
 "$CARGO" check --workspace
 "$CARGO" test --workspace
 
-CLEVIS_REPO="${CLEVIS_REPO:-/home/wpp/nexus/clevis}"
+CLEVIS_REPO="${CLEVIS_REPO:?CLEVIS_REPO must point at a Clevis checkout with release binaries}"
 if [ -x "$CLEVIS_REPO/target/release/clevis-host" ] && [ -x "$CLEVIS_REPO/target/release/clevis" ] && [ -x "$ROOT/scripts/verify-context.sh" ]; then
   "$ROOT/scripts/verify-context.sh"
 else

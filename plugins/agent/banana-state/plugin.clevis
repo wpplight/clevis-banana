@@ -1,0 +1,16 @@
+plugin agent-banana-state 0.1.0
+description Banana mascot state service tracking runtime events, flight tween and status without UI bridge or runtime orchestration
+mount /ui/agent-banana-state
+state 1
+concurrency 1
+backend native
+build cargo
+artifact libclevis_agent_banana_state.so
+
+provide /ui/agent-banana-state 1 {
+  description Banana mascot state service for status, runtime events, direct flight and cancellation
+  rpc status(bytes) -> bytes
+  rpc event(bytes) -> bytes
+  rpc fly_to(bytes) -> bytes
+  rpc cancel(bytes) -> bytes
+}

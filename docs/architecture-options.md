@@ -3,6 +3,8 @@
 状态：用户已确认方案 C（六插件完整能力面），并确认 Banana 直接接入 `/ui/bridge` 与 `/ui/render/r-gpui`。本文保留调研与方案比较过程。
 
 > 后续实现说明：`/ui/bridge` 将动作回调固定路由到 `/ui/<owner>`，因此 Banana 最终挂载为 `/ui/agent-banana`（plugin id 仍为 `agent-banana`），其余五个插件保持 `/agent/**`；下文的 `/agent/banana` 是早期方案记录。
+>
+> 更后续（2026-12）补充：插件已扩展为 8 个 native 插件（context、model、ui、tools、runtime、workspace、banana-state、banana），根目录 `bundle.clevis` 统一列出并用 `clevis rpc check .` 校验。`/agent/runtime` 的事件改发无 imports 的 `/ui/agent-banana-state`（插件 id `agent-banana-state`，负责 tween/事件/状态），`/ui/agent-banana` 保留原 plugin id 与回调路径，作为协调/聊天入口并导入 runtime、context、workspace、banana-state；`/agent/workspace` 持久化工作区与会话注册并固定注册 `banana-singleton`；`/agent/ui` 已接线 r-gpui `type_text`。下文“六插件”等描述均为历史调研记录，未改动正文。
 
 ## 1. 调研基线
 
