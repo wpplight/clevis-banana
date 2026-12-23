@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Real-host runtime e2e: Clevis host + mock OpenAI-compatible HTTP model.
 #
-# Uses the real Clevis host (CLEVIS_REPO, default /home/wpp/nexus/clevis) with
+# Uses the real Clevis host (CLEVIS_REPO) with
 # the debug build of the agent plugins from this worktree. The Python mock
 # model is a local ThreadingHTTPServer bound to 127.0.0.1:0 and scenarios are
 # selected from the "Session: <id>" / "Preset: <name>" lines in the runtime's
@@ -12,7 +12,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 CARGO="${CARGO:-cargo}"
-CLEVIS_REPO="${CLEVIS_REPO:-/home/wpp/nexus/clevis}"
+CLEVIS_REPO="${CLEVIS_REPO:?CLEVIS_REPO must point at a Clevis checkout with release binaries}"
 CLEVIS="${CLEVIS_BIN:-$CLEVIS_REPO/target/release/clevis}"
 CLEVIS_HOST="${CLEVIS_HOST_BIN:-$CLEVIS_REPO/target/release/clevis-host}"
 RUN_DIR="$ROOT/.clevis-runtime-e2e"
@@ -68,10 +68,12 @@ mkdir -p "$RUN_DIR/plugins/sys/nexusdb" "$RUN_DIR/plugins/sys/cli-control" \
   "$RUN_DIR/plugins/agent/context" "$RUN_DIR/plugins/agent/model" \
   "$RUN_DIR/plugins/agent/ui" "$RUN_DIR/plugins/agent/tools" \
   "$RUN_DIR/plugins/agent/runtime" "$RUN_DIR/plugins/agent/banana" \
+  "$RUN_DIR/plugins/agent/banana-state" "$RUN_DIR/plugins/agent/workspace" \
   "$RUN_DIR/data" "$RES"
 
 "$CARGO" build -p clevis-agent-context -p clevis-agent-model -p clevis-agent-ui \
-  -p clevis-agent-tools -p clevis-agent-runtime -p clevis-agent-banana >/dev/null
+  -p clevis-agent-tools -p clevis-agent-runtime -p clevis-agent-banana \
+  -p clevis-agent-banana-state -p clevis-agent-workspace >/dev/null
 
 cp "$CLEVIS_REPO/plugins/sys/nexusdb/plugin.clevis" "$RUN_DIR/plugins/sys/nexusdb/"
 ln -sf "$CLEVIS_REPO/target/release/libclevis_system_nexusdb.so" "$RUN_DIR/plugins/sys/nexusdb/"
@@ -82,10 +84,12 @@ ln -sf "$CLEVIS_REPO/target/release/libclevis_common_storage.so" "$RUN_DIR/plugi
 cp "$CLEVIS_REPO/plugins/ui/ui-bridge/plugin.clevis" "$RUN_DIR/plugins/ui/ui-bridge/"
 ln -sf "$CLEVIS_REPO/target/release/libclevis_ui_bridge.so" "$RUN_DIR/plugins/ui/ui-bridge/"
 
-for name in context model ui tools runtime banana; do
+for name in context model ui tools runtime banana workspace; do
   cp "plugins/agent/$name/plugin.clevis" "$RUN_DIR/plugins/agent/$name/"
   ln -sf "$ROOT/target/debug/libclevis_agent_$name.so" "$RUN_DIR/plugins/agent/$name/"
 done
+cp "plugins/agent/banana-state/plugin.clevis" "$RUN_DIR/plugins/agent/banana-state/"
+ln -sf "$ROOT/target/debug/libclevis_agent_banana_state.so" "$RUN_DIR/plugins/agent/banana-state/"
 
 cat > "$RUN_DIR/clevis.conf" <<'EOF'
 plugin_dir ${CLEVIS_RUNTIME_E2E_PLUGIN_DIR}
@@ -1016,14 +1020,19 @@ grant_all() {
   "$CLEVIS" grant cli /ui --socket "$SOCK" >/dev/null
   for pair in \
     "agent-context:/common/storage" \
+    "agent-workspace:/common/storage" \
     "agent-tools:/agent/ui" \
     "agent-tools:/common/clevis-gateway" \
     "agent-ui:/ui/render/r-gpui" \
     "agent-runtime:/agent/context" \
     "agent-runtime:/agent/model" \
     "agent-runtime:/agent/tools" \
-    "agent-runtime:/ui/agent-banana" \
+    "agent-runtime:/ui/agent-banana-state" \
     "agent-runtime:/agent/runtime" \
+    "agent-banana:/agent/runtime" \
+    "agent-banana:/agent/context" \
+    "agent-banana:/agent/workspace" \
+    "agent-banana:/ui/agent-banana-state" \
     "agent-banana:/ui/bridge"; do
     local plugin="${pair%%:*}"
     local target="${pair#*:}"
@@ -1038,7 +1047,8 @@ start_host
 echo "== runtime e2e 0: load plugins, grants and configure adapters =="
 SNAP="$("$CLEVIS" snapshot --socket "$SOCK")"
 for plugin in nexusdb cli-control storage ui-bridge agent-context agent-model \
-              agent-ui agent-tools agent-runtime agent-banana; do
+              agent-ui agent-tools agent-runtime agent-workspace agent-banana-state \
+              agent-banana; do
   assert_contains "$SNAP" "\"plugin_id\":\"$plugin\"" "snapshot plugin $plugin"
 done
 
