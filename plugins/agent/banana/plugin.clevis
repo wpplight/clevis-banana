@@ -13,6 +13,15 @@ import /agent/runtime 1 {
   rpc cancel(bytes) -> bytes
 }
 
+import /agent/model 1 {
+  description Model provider service used by Banana for real model configuration, model discovery, streaming status and provider diagnostics
+  rpc providers(bytes) -> bytes
+  rpc discover(bytes) -> bytes
+  rpc config_get(bytes) -> bytes
+  rpc config_set(bytes) -> bytes
+  rpc stream_state(bytes) -> bytes
+}
+
 import /agent/context 1 {
   description Persistent session context history used to restore and display Banana chat history
   rpc history(bytes) -> bytes
@@ -32,6 +41,7 @@ import /ui/agent-banana-state 1 {
   rpc event(bytes) -> bytes
   rpc fly_to(bytes) -> bytes
   rpc cancel(bytes) -> bytes
+  rpc stream_state(bytes) -> bytes
 }
 
 import /ui/bridge 1 optional {

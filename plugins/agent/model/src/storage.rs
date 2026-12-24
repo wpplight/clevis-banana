@@ -29,6 +29,33 @@ impl HostContextHandle {
     fn context(&self) -> &HostContext {
         &self.inner
     }
+
+    /// Invokes another plugin RPC with this plugin's caller context.
+    pub fn invoke(&self, path: &str, method: &str, payload: Vec<u8>) -> Result<Vec<u8>, RpcError> {
+        self.context().invoke(path, method, payload)
+    }
+
+    /// Reads a raw value from /common/storage under the plugin's /agent/model path.
+    pub fn storage_get(&self, key: &str) -> Result<Option<Vec<u8>>, RpcError> {
+        let response = StorageClient::new(self.context()).get(&StorageGetRequest {
+            path: EGRESS_STORAGE_PATH.into(),
+            key: key.into(),
+        })?;
+        Ok(if response.found {
+            Some(response.payload)
+        } else {
+            None
+        })
+    }
+
+    /// Persists a raw value to /common/storage under the plugin's /agent/model path.
+    pub fn storage_put(&self, key: &str, value: &[u8]) -> Result<bool, RpcError> {
+        StorageClient::new(self.context()).put(&StoragePutRequest {
+            path: EGRESS_STORAGE_PATH.into(),
+            key: key.into(),
+            payload: value.to_vec(),
+        })
+    }
 }
 
 /// `/common/storage` adapter for the persistent egress registry.

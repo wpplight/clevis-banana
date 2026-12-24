@@ -222,6 +222,9 @@ def grant_all():
         ("agent-banana", "/agent/workspace"),
         ("agent-banana", "/ui/agent-banana-state"),
         ("agent-banana", "/ui/bridge"),
+        ("agent-banana", "/agent/model"),
+        ("agent-model", "/common/storage"),
+        ("agent-model", "/ui/agent-banana-state"),
     ]:
         grant(plugin, target)
 
@@ -234,6 +237,26 @@ def reload_plugins():
             capture_output=True,
         )
         assert result.returncode == 0, (name, result.stdout, result.stderr)
+
+
+def configure_test_model():
+    config = {"kind": "mock", "allow_mock_test": True}
+    result = subprocess.run(
+        [
+            CLEVIS,
+            "config",
+            "set",
+            "agent-model",
+            "--json",
+            json.dumps(config, separators=(",", ":")),
+            "--socket",
+            SOCK,
+        ],
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    return config
 
 
 def wait_renderer_ready():
@@ -437,6 +460,7 @@ def payload_text(surface):
 try:
     start_host()
     grant_all()
+    configure_test_model()
     reload_plugins()
     wait_renderer_ready()
     open_banana_chat()

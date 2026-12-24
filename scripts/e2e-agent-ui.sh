@@ -120,7 +120,7 @@ for pair in "agent-tools:/agent/ui" "agent-ui:/ui/render/r-gpui" \
             "agent-runtime:/agent/tools" "agent-runtime:/ui/agent-banana-state" \
             "agent-banana:/agent/runtime" "agent-banana:/agent/context" \
             "agent-banana:/agent/workspace" "agent-banana:/ui/agent-banana-state" \
-            "agent-banana:/ui/bridge"; do
+            "agent-banana:/ui/bridge" "agent-banana:/agent/model" "agent-model:/common/storage" "agent-model:/ui/agent-banana-state"; do
   plugin="${pair%%:*}"
   target="${pair#*:}"
   "$CLEVIS" grant "$plugin" "$target" --socket "$SOCK" >/dev/null
@@ -188,7 +188,9 @@ assert elements["banana.sidebar.avatar"].get("bounds") is None
 assert "banana.input" in elements, f"missing banana.input in {sorted(elements)}"
 assert elements["banana.input"]["kind"] == "text_input", elements["banana.input"]
 assert "banana.send" in elements, f"missing banana.send in {sorted(elements)}"
-print(f"snapshot: {len(elements)} elements; banana.sidebar.avatar (Banana chat entry), banana.input and banana.send present; banana overlay hidden")
+assert "banana.model.selector" in elements, f"missing banana.model.selector in {sorted(elements)}"
+assert "banana.sidebar.settings" not in elements, f"sidebar settings row must be removed: {sorted(elements)}"
+print(f"snapshot: {len(elements)} elements; banana.sidebar.avatar (Banana chat entry), banana.input, banana.model.selector and banana.send present; single gear settings entry; banana overlay hidden")
 PY
 
 if "$CLEVIS" call /agent/ui click --socket "$SOCK" \

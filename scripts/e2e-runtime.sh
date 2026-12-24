@@ -252,6 +252,65 @@ class Handler(BaseHTTPRequestHandler):
         else:
             payload = completion("default ok", finish_reason="stop")
 
+        if status == 200 and request.get("stream"):
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.send_header("cache-control", "no-cache")
+            self.send_header("connection", "close")
+            self.end_headers()
+
+            def send_chunk(delta, finish_reason=None, usage=None):
+                chunk = {
+                    "id": payload.get("id", "chatcmpl-e2e"),
+                    "object": "chat.completion.chunk",
+                    "created": payload.get("created", 1700000000),
+                    "model": payload.get("model", "gpt-test"),
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": delta,
+                            "finish_reason": finish_reason,
+                        }
+                    ],
+                }
+                if usage is not None:
+                    chunk["usage"] = usage
+                event = "data: " + json.dumps(chunk, separators=(",", ":")) + "\n\n"
+                self.wfile.write(event.encode("utf-8"))
+                self.wfile.flush()
+
+            choice = payload["choices"][0]
+            message = choice["message"]
+            content = message.get("content")
+            if content:
+                send_chunk({"role": "assistant", "content": content})
+            for position, call in enumerate(message.get("tool_calls") or []):
+                send_chunk(
+                    {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "index": position,
+                                "id": call.get("id"),
+                                "type": "function",
+                                "function": {
+                                    "name": call.get("function", {}).get("name"),
+                                    "arguments": call.get("function", {}).get("arguments", ""),
+                                },
+                            }
+                        ],
+                    }
+                )
+            send_chunk(
+                {},
+                finish_reason=choice.get("finish_reason") or "stop",
+                usage=payload.get("usage"),
+            )
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+            self.close_connection = True
+            return
+
         data = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("content-type", "application/json")
@@ -1033,7 +1092,10 @@ grant_all() {
     "agent-banana:/agent/context" \
     "agent-banana:/agent/workspace" \
     "agent-banana:/ui/agent-banana-state" \
-    "agent-banana:/ui/bridge"; do
+    "agent-banana:/ui/bridge" \
+    "agent-banana:/agent/model" \
+    "agent-model:/common/storage" \
+    "agent-model:/ui/agent-banana-state"; do
     local plugin="${pair%%:*}"
     local target="${pair#*:}"
     local grant

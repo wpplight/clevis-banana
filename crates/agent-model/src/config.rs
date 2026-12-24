@@ -212,6 +212,10 @@ pub struct CompatConfig {
 pub struct ProviderConfig {
     #[serde(default)]
     pub kind: ProviderKind,
+    /// Explicitly opts into the deterministic MockProvider for isolated
+    /// tests; real UI chat refuses a mock route otherwise.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_mock_test: bool,
     #[serde(default)]
     pub base_url: Option<String>,
     #[serde(default)]
@@ -246,6 +250,7 @@ impl Default for ProviderConfig {
     fn default() -> Self {
         Self {
             kind: ProviderKind::Mock,
+            allow_mock_test: false,
             base_url: None,
             api_key_env: None,
             api_key: None,
@@ -268,6 +273,7 @@ impl fmt::Debug for ProviderConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProviderConfig")
             .field("kind", &self.kind)
+            .field("allow_mock_test", &self.allow_mock_test)
             .field("base_url", &self.base_url)
             .field("api_key_env", &self.api_key_env)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
@@ -439,7 +445,11 @@ pub(crate) fn has_auth_header_in(headers: &BTreeMap<String, String>) -> bool {
     })
 }
 
-fn redacted_headers(headers: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+pub(crate) fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+pub(crate) fn redacted_headers(headers: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     headers
         .iter()
         .map(|(name, value)| {

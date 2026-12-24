@@ -4,11 +4,12 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::{ProviderConfig, ProviderKind};
+use crate::config::{is_false, redacted_headers, ProviderConfig, ProviderKind};
 use crate::egress::{EgressPolicyInfo, EgressStore};
 use crate::error::ProviderError;
 use crate::provider::{build_provider, build_provider_with_store, ChatProvider};
 use crate::types::ChatRequest;
+use serde_json::json;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderSummary {
@@ -22,6 +23,8 @@ pub struct ProviderSummary {
     #[serde(default)]
     pub api_key_source: Option<String>,
     pub default: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_mock_test: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress: Option<EgressPolicyInfo>,
 }
@@ -218,6 +221,57 @@ impl ProviderRegistry {
             .unwrap_or(ProviderKind::Mock)
     }
 
+    pub fn default_name(&self) -> &str {
+        &self.default_name
+    }
+
+    /// True only when the default route is the deterministic mock provider and
+    /// the config explicitly opted in (isolated tests). Otherwise the UI must
+    /// treat a mock route as "not configured".
+    pub fn default_is_explicit_mock_test(&self) -> bool {
+        self.providers
+            .get(&self.default_name)
+            .map(|registered| {
+                registered.config.kind == ProviderKind::Mock && registered.config.allow_mock_test
+            })
+            .unwrap_or(false)
+    }
+
+    /// Redacted provider registry document suitable for UI configuration.
+    /// API keys and sensitive header values are never serialized.
+    pub fn redacted_config(&self) -> Value {
+        let mut providers = serde_json::Map::new();
+        for (name, registered) in &self.providers {
+            let config = &registered.config;
+            providers.insert(
+                name.clone(),
+                json!({
+                    "kind": config.kind.as_str(),
+                    "base_url": config.base_url,
+                    "model": config.model,
+                    "api_key_env": config.api_key_env,
+                    "has_api_key": config.has_api_key(),
+                    "api_key_source": config.api_key_source(),
+                    "headers": redacted_headers(&config.headers),
+                    "defaults": config.defaults,
+                    "default_effort": config
+                        .defaults
+                        .reasoning
+                        .as_ref()
+                        .and_then(|reasoning| reasoning.effort.clone()),
+                    "timeout_ms": config.timeout_ms,
+                    "connect_timeout_ms": config.connect_timeout_ms,
+                    "retry": config.retry,
+                    "allow_mock_test": config.allow_mock_test,
+                }),
+            );
+        }
+        json!({
+            "default": self.default_name,
+            "providers": providers,
+        })
+    }
+
     pub fn summaries(&self) -> ProviderListResponse {
         ProviderListResponse {
             default_provider: Some(self.default_name.clone()),
@@ -238,6 +292,7 @@ impl ProviderRegistry {
                     has_api_key: registered.config.has_api_key(),
                     api_key_source: Some(registered.config.api_key_source()),
                     default: name == &self.default_name,
+                    allow_mock_test: registered.config.allow_mock_test,
                     egress: registered.provider.egress_info(),
                 })
                 .collect(),

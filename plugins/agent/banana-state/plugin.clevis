@@ -13,4 +13,6 @@ provide /ui/agent-banana-state 1 {
   rpc event(bytes) -> bytes
   rpc fly_to(bytes) -> bytes
   rpc cancel(bytes) -> bytes
+  rpc stream_set(bytes) -> bytes
+  rpc stream_state(bytes) -> bytes
 }

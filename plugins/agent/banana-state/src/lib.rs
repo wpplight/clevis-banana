@@ -8,6 +8,7 @@ use clevis_plugin_sdk::{export_plugin, HostContext, Plugin};
 use clevis_rpc::{RpcError, RpcRequest};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -25,6 +26,8 @@ enum StateCommand {
     Cancel(SyncSender<Result<Value, String>>),
     Status(SyncSender<Value>),
     Health(SyncSender<Value>),
+    StreamSet(String, Value, SyncSender<Value>),
+    StreamState(String, SyncSender<Value>),
     Shutdown,
 }
 
@@ -44,6 +47,7 @@ struct StateWorker {
     last_session_id: Option<String>,
     last_preset: Option<AgentPreset>,
     last_tick: Instant,
+    streams: HashMap<String, Value>,
 }
 
 impl StateWorker {
@@ -55,6 +59,7 @@ impl StateWorker {
             last_session_id: None,
             last_preset: None,
             last_tick: Instant::now(),
+            streams: HashMap::new(),
         }
     }
 
@@ -135,6 +140,19 @@ impl StateWorker {
                 }
                 Ok(StateCommand::Health(respond)) => {
                     let _ = respond.send(self.status());
+                }
+                Ok(StateCommand::StreamSet(session_id, state, respond)) => {
+                    if state.is_null() {
+                        self.streams.remove(&session_id);
+                    } else {
+                        self.streams.insert(session_id, state);
+                    }
+                    let _ = respond.send(json!({"ok": true}));
+                }
+                Ok(StateCommand::StreamState(session_id, respond)) => {
+                    let _ = respond.send(json!({
+                        "state": self.streams.get(&session_id).cloned().unwrap_or(Value::Null),
+                    }));
                 }
                 Ok(StateCommand::Shutdown) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -256,6 +274,36 @@ impl Plugin for BananaStatePlugin {
                 serde_json::to_vec(&status)
                     .map_err(|error| RpcError::new("ENCODE", error.to_string()))
             }
+            method if method == rpc::provides::ui_agent_banana_state::STREAM_SET => {
+                let input: StreamSetRequest = serde_json::from_slice(&request.payload)
+                    .map_err(|error| RpcError::new("BAD_REQUEST", error.to_string()))?;
+                let (respond_tx, respond_rx) = mpsc::sync_channel(1);
+                self.command_tx
+                    .send(StateCommand::StreamSet(
+                        input.session_id,
+                        input.state,
+                        respond_tx,
+                    ))
+                    .map_err(|_| RpcError::new("UNAVAILABLE", "Banana state worker stopped"))?;
+                let response = respond_rx
+                    .recv_timeout(Duration::from_secs(3))
+                    .map_err(|_| RpcError::new("TIMEOUT", "Banana state worker timeout"))?;
+                serde_json::to_vec(&response)
+                    .map_err(|error| RpcError::new("ENCODE", error.to_string()))
+            }
+            method if method == rpc::provides::ui_agent_banana_state::STREAM_STATE => {
+                let input: StreamStateRequest = serde_json::from_slice(&request.payload)
+                    .map_err(|error| RpcError::new("BAD_REQUEST", error.to_string()))?;
+                let (respond_tx, respond_rx) = mpsc::sync_channel(1);
+                self.command_tx
+                    .send(StateCommand::StreamState(input.session_id, respond_tx))
+                    .map_err(|_| RpcError::new("UNAVAILABLE", "Banana state worker stopped"))?;
+                let response = respond_rx
+                    .recv_timeout(Duration::from_secs(3))
+                    .map_err(|_| RpcError::new("TIMEOUT", "Banana state worker timeout"))?;
+                serde_json::to_vec(&response)
+                    .map_err(|error| RpcError::new("ENCODE", error.to_string()))
+            }
             method if method == rpc::provides::ui_agent_banana_state::CANCEL => {
                 let (respond_tx, respond_rx) = mpsc::sync_channel(1);
                 self.command_tx
@@ -274,6 +322,18 @@ impl Plugin for BananaStatePlugin {
             )),
         }
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct StreamSetRequest {
+    session_id: String,
+    #[serde(default)]
+    state: Value,
+}
+
+#[derive(Debug, Deserialize)]
+struct StreamStateRequest {
+    session_id: String,
 }
 
 #[derive(Debug, Deserialize)]

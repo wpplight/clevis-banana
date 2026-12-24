@@ -2,7 +2,7 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0x174132794e40af50;
+pub const INTERFACE_HASH: u64 = 0x52819e93e844ab6b;
 pub const PLUGIN_ID: &str = "agent-banana-state";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const PLUGIN_DESCRIPTION: &str = "Banana mascot state service tracking runtime events, flight tween and status without UI bridge or runtime orchestration";
@@ -23,5 +23,9 @@ pub mod provides {
         pub const FLY_TO_KIND: &str = "rpc";
         pub const CANCEL: &str = "cancel";
         pub const CANCEL_KIND: &str = "rpc";
+        pub const STREAM_SET: &str = "stream_set";
+        pub const STREAM_SET_KIND: &str = "rpc";
+        pub const STREAM_STATE: &str = "stream_state";
+        pub const STREAM_STATE_KIND: &str = "rpc";
     }
 }

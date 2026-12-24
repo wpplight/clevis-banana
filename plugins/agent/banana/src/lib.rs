@@ -2,6 +2,7 @@
 #[path = "generated/rpc/mod.rs"]
 mod rpc;
 mod home_ui;
+mod model_ui;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -164,6 +165,7 @@ struct ChatState {
     last_run_ms: Option<u64>,
     input_clear_toggle: bool,
     draft: String,
+    model_stream: Option<model_ui::ModelStreamView>,
 }
 
 impl Default for ChatState {
@@ -178,6 +180,7 @@ impl Default for ChatState {
             last_run_ms: None,
             input_clear_toggle: false,
             draft: String::new(),
+            model_stream: None,
         }
     }
 }
@@ -235,6 +238,8 @@ struct UiState {
     workspaces: Vec<WorkspaceView>,
     sessions: Vec<SessionView>,
     workspace_error: Option<String>,
+    model: model_ui::ModelUiState,
+    model_selections: HashMap<String, model_ui::ModelSelectionView>,
 }
 
 impl Default for UiState {
@@ -247,6 +252,8 @@ impl Default for UiState {
             workspaces: Vec::new(),
             sessions: Vec::new(),
             workspace_error: None,
+            model: model_ui::ModelUiState::default(),
+            model_selections: HashMap::new(),
         }
     }
 }
@@ -498,6 +505,7 @@ fn chat_status_json(session_id: &str, chat: &ChatState) -> Value {
         "error": chat.error,
         "last_answer": chat.last_answer,
         "initialized": chat.initialized,
+        "model_stream": chat.model_stream,
         "history_source": "/agent/context",
     })
 }
@@ -633,10 +641,20 @@ fn initialize_ui(shared: &Shared) -> Result<(), RpcError> {
     refresh_workspaces(shared);
     ensure_chat_initialized(shared, BANANA_SINGLETON_SESSION_ID)?;
     ensure_active_normal_session(shared);
+    model_ui::refresh_model_state(shared);
     Ok(())
 }
 
 fn process_chat_job(shared: &Shared, job: ChatJob) {
+    let selection_session = match &job {
+        ChatJob::Submit { session_id, .. }
+        | ChatJob::Confirm { session_id }
+        | ChatJob::Cancel { session_id } => session_id.clone(),
+    };
+    let selection = {
+        let ui = shared.lock_ui();
+        model_ui::effective_selection(&ui, &selection_session)
+    };
     let (session_id, request) = match job {
         ChatJob::Submit { session_id, goal } => {
             let preset = preset_for_session(&session_id);
@@ -651,6 +669,9 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
                     timeout_ms: None,
                     resume: false,
                     cancel_pending: false,
+                    provider: selection.provider.clone(),
+                    model: selection.model.clone(),
+                    reasoning_effort: selection.effort.clone(),
                 },
             )
         }
@@ -667,6 +688,9 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
                     timeout_ms: None,
                     resume: true,
                     cancel_pending: false,
+                    provider: selection.provider.clone(),
+                    model: selection.model.clone(),
+                    reasoning_effort: selection.effort.clone(),
                 },
             )
         }
@@ -683,6 +707,9 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
                     timeout_ms: None,
                     resume: true,
                     cancel_pending: true,
+                    provider: selection.provider.clone(),
+                    model: selection.model.clone(),
+                    reasoning_effort: selection.effort.clone(),
                 },
             )
         }
@@ -708,6 +735,7 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
     let elapsed_ms = run_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
 
     let history_result = fetch_history(&shared.host, &session_id);
+    let final_stream = model_ui::fetch_stream_state(shared, &session_id);
     let mut ui = shared.lock_ui();
     let chat = ui.chats.entry(session_id).or_default();
     match result {
@@ -748,6 +776,9 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
             chat.last_run_ms = Some(elapsed_ms);
             chat.error = response.error.map(error_view);
             chat.pending_confirmation = pending.unwrap_or_default();
+            if final_stream.is_some() {
+                chat.model_stream = final_stream;
+            }
             if let Some(answer) = last_answer {
                 chat.last_answer = Some(answer);
             } else if chat.messages.is_empty() {
@@ -762,6 +793,9 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
                 message: error.message,
                 tool: None,
             });
+            if final_stream.is_some() {
+                chat.model_stream = final_stream;
+            }
             if let Ok(entries) = history_result {
                 chat.messages = derive_messages(&entries);
                 chat.pending_confirmation = pending_from_entries(&entries);
@@ -831,7 +865,7 @@ fn set_bridge_error(shared: &Shared, error: Option<String>) {
 fn tone_for_chat_status(status: &str) -> UiTone {
     match status {
         "completed" => UiTone::Success,
-        "running" | "ready" => UiTone::Info,
+        "running" | "stopping" | "ready" => UiTone::Info,
         "awaiting_confirmation" => UiTone::Warning,
         "denied" | "error" | "cancelled" | "timeout" | "max_steps" => UiTone::Danger,
         _ => UiTone::Neutral,
@@ -843,6 +877,7 @@ fn display_status(status: &str) -> &'static str {
         "starting" => "Starting",
         "ready" => "Ready",
         "running" => "Working…",
+        "stopping" => "Stopping…",
         "completed" => "Completed",
         "awaiting_confirmation" => "Needs approval",
         "denied" => "Denied",
@@ -973,6 +1008,34 @@ fn merged_status(shared: &Shared) -> Value {
         );
         map.insert("workspaces".into(), json!(ui.workspaces));
         map.insert("sessions".into(), json!(ui.sessions));
+        map.insert(
+            "model".into(),
+            json!({
+                "source": ui.model.source,
+                "persisted": ui.model.persisted,
+                "explicit_mock_test": ui.model.explicit_mock_test,
+                "default_provider": ui.model.default_provider,
+                "providers": ui.model.providers,
+                "error": ui.model.error,
+                "notice": ui.model.notice,
+                "source_error": ui.model.error,
+                "menu_open": ui.model.menu_open,
+                "panel_open": ui.model.panel_open,
+                "discovered": ui.model.discovered,
+                "discovered_provider": ui.model.discovered_provider,
+                "discover_error": ui.model.discover_error,
+                "discover_notice": ui.model.discover_notice,
+                "stream_poll_error": ui.model.last_stream_poll_error,
+            }),
+        );
+        map.insert(
+            "active_model_selection".into(),
+            json!(model_ui::effective_selection(&ui, &active)),
+        );
+        map.insert(
+            "model_selection_label".into(),
+            json!(model_ui::selector_label(&ui, &active)),
+        );
         map.insert("home_surface".into(), json!(HOME_SURFACE_ID));
         map.insert("sidebar_surface".into(), json!(SIDEBAR_SURFACE_ID));
         map.insert("agent_surface".into(), json!(AGENT_SURFACE_ID));
@@ -993,6 +1056,7 @@ fn run_worker(shared: Arc<Shared>, instance_token: String) {
 
     while !shared.stop.load(Ordering::Acquire) {
         let now = Instant::now();
+        model_ui::poll_streams(&shared);
         if !shared.lock_ui().initialized {
             if now >= next_init_retry {
                 match initialize_ui(&shared) {
@@ -1009,6 +1073,17 @@ fn run_worker(shared: Arc<Shared>, instance_token: String) {
         } else if now >= next_workspace_refresh {
             refresh_workspaces(&shared);
             ensure_active_normal_session(&shared);
+            // Model plugin requests are single-concurrency; polling providers
+            // during a live model run would queue behind run and stall the UI
+            // worker (including stream updates). Refresh only while idle.
+            let any_running = shared
+                .lock_ui()
+                .chats
+                .values()
+                .any(|chat| matches!(chat.status.as_str(), "running" | "stopping"));
+            if !any_running {
+                model_ui::refresh_model_state(&shared);
+            }
             next_workspace_refresh = now + WORKSPACE_REFRESH_INTERVAL;
         }
 
@@ -1248,6 +1323,15 @@ fn handle_ui_action(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, RpcError
     wait_for_initial_publish(shared);
 
     let mut draft_only = false;
+    if request.action.starts_with("model.") {
+        let value = model_ui::handle_action(shared, &request, &request.action)?;
+        let response = ActionCallbackResponse {
+            result: Some(value),
+            updated: None,
+        };
+        return serde_json::to_vec(&response)
+            .map_err(|error| RpcError::new("ENCODE", error.to_string()));
+    }
     let result = match (request.node_id.as_str(), request.action.as_str()) {
         (_, "chat.draft") | (_, "agent.draft") => {
             let target = if request.action == "agent.draft" {
@@ -1297,11 +1381,28 @@ fn handle_ui_action(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, RpcError
             if is_agent {
                 ensure_singleton(&shared.host)?;
             }
+            if let Some(error) = model_ui::check_model_ready(shared, &target) {
+                let mut ui = shared.lock_ui();
+                let chat = ui.chats.entry(target.clone()).or_default();
+                chat.status = "error".into();
+                chat.error = Some(error.clone());
+                chat.model_stream = None;
+                let response = ActionCallbackResponse {
+                    result: Some(json!({
+                        "submitted": false,
+                        "error": error,
+                    })),
+                    updated: None,
+                };
+                return serde_json::to_vec(&response)
+                    .map_err(|error| RpcError::new("ENCODE", error.to_string()));
+            }
             {
                 let mut ui = shared.lock_ui();
                 let chat = ui.chats.entry(target.clone()).or_default();
                 chat.status = "running".into();
                 chat.error = None;
+                chat.model_stream = None;
                 chat.pending_confirmation.clear();
                 chat.input_clear_toggle = !chat.input_clear_toggle;
                 chat.draft.clear();
@@ -1353,6 +1454,33 @@ fn handle_ui_action(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, RpcError
             }
             shared.queue_job(ChatJob::Cancel { session_id: target })?;
             json!({"cancelling": true})
+        }
+        (_, "chat.stop") | (_, "agent.stop") => {
+            let target = if request.action == "agent.stop" {
+                BANANA_SINGLETON_SESSION_ID.to_string()
+            } else {
+                chat_target_session(shared, &request.surface_id)?
+            };
+            let payload = serde_json::to_vec(&json!({"session_id": target}))
+                .map_err(|error| RpcError::new("ENCODE", error.to_string()))?;
+            let reply = shared.host.invoke(
+                rpc::imports::agent_runtime::PATH,
+                rpc::imports::agent_runtime::CANCEL,
+                payload,
+            )?;
+            let cancelled = serde_json::from_slice::<Value>(&reply)
+                .ok()
+                .and_then(|value| value.get("cancelled").and_then(Value::as_bool))
+                .unwrap_or(false);
+            if cancelled {
+                let mut ui = shared.lock_ui();
+                if let Some(chat) = ui.chats.get_mut(&target) {
+                    if chat.status == "running" {
+                        chat.status = "stopping".into();
+                    }
+                }
+            }
+            json!({"stopping": cancelled})
         }
         (_, "session.banana") => {
             // While the floating banana overlay is hidden, the sidebar entry
@@ -1416,6 +1544,25 @@ fn handle_ui_action(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, RpcError
                 }
             }
             select_normal_session(shared, &session_id)?;
+            json!({"session_id": session_id, "active_session_id": session_id, "focused": true})
+        }
+        (_, "chat.new") => {
+            let workspace_id = {
+                let ui = shared.lock_ui();
+                let active = ui.active_session_id.clone();
+                ui.sessions
+                    .iter()
+                    .find(|session| session.id == active)
+                    .and_then(|session| session.workspace_id.clone())
+                    .or_else(|| ui.workspaces.first().map(|workspace| workspace.id.clone()))
+            };
+            let Some(workspace_id) = workspace_id else {
+                return Err(RpcError::new(
+                    "BAD_REQUEST",
+                    "no workspace available to create a chat",
+                ));
+            };
+            let session_id = create_session(shared, &workspace_id)?;
             json!({"session_id": session_id, "active_session_id": session_id, "focused": true})
         }
         (_, "session.new") => {
@@ -1841,17 +1988,16 @@ mod tests {
         }
         assert!(find_node(&sidebar, "banana.sidebar.footer").is_none());
         assert!(find_node(&sidebar, "banana.sidebar.banana.error").is_none());
+        // The shell's gear orb is the only settings entry; the Banana sidebar
+        // no longer duplicates a Settings row or its subtitle.
+        assert!(find_node(&sidebar, "banana.sidebar.settings").is_none());
+        assert!(find_node(&sidebar, "shell.settings.orb").is_none());
+        assert!(!rendered.contains("Appearance, grants and plugins"));
         let UiNode::ListItem { action, .. } = find_node(&sidebar, "banana.sidebar.banana").unwrap()
         else {
             panic!("banana entry");
         };
         assert_eq!(action, "session.banana");
-        let UiNode::ListRow { action, .. } =
-            find_node(&sidebar, "banana.sidebar.settings").unwrap()
-        else {
-            panic!("settings row");
-        };
-        assert_eq!(action, "shell.settings.open");
         assert!(matches!(
             find_node(&sidebar, "banana.sidebar.projects.header").unwrap(),
             UiNode::SectionHeader { .. }
@@ -1947,12 +2093,18 @@ mod tests {
             "banana.messages",
             "banana.input",
             "banana.send",
+            "banana.model.selector",
             "banana.chat.status",
+            "banana.chat.disclaimer",
+            "问任何问题",
             "hello normal",
             "normal",
         ] {
             assert!(rendered.contains(needle), "missing {needle}");
         }
+        assert!(!rendered.contains("banana.composer.attach"));
+        assert!(!rendered.contains("banana.composer.plus"));
+        assert!(!rendered.contains("Paperclip"));
         assert!(matches!(
             find_node(&chat, "banana.messages").unwrap(),
             UiNode::Scroll { grow: true, .. }
@@ -1975,8 +2127,13 @@ mod tests {
         else {
             panic!("composer");
         };
-        assert_eq!(model.as_deref(), Some("Clevis agent"));
-        assert_eq!(hint.as_deref(), Some("Enter to send"));
+        // The model selector and status controls live inside the composer
+        // toolbar now; the legacy footer pill/hint are gone.
+        assert!(model.is_none());
+        assert!(hint.is_none());
+        assert!(find_node(&chat, "banana.composer.toolbar").is_some());
+        assert!(find_node(&chat, "banana.model.selector").is_some());
+        assert!(find_node(&chat, "banana.chat.disclaimer").is_some());
         let UiNode::IconButton {
             icon,
             shape,
@@ -1992,13 +2149,19 @@ mod tests {
         assert_eq!(action, "chat.send");
         assert_eq!(payload, &Some(json!({"submit": "button"})));
         assert!(find_node(&chat, "banana.chat.status_line").is_some());
-        // The message scroll grows to fill the column so the composer is the
-        // last child of the root pane, pinned to the bottom of the window.
+        // The message scroll grows to fill the column so the composer (and
+        // the telemetry/disclaimer line directly under it) stay pinned to the
+        // bottom of the window.
         let chat_children = chat.root.children();
         assert_eq!(
             chat_children.last().unwrap().id(),
+            "banana.model.status_line",
+            "status/disclaimer line sits directly under the bottom-pinned composer"
+        );
+        assert_eq!(
+            chat_children[chat_children.len() - 2].id(),
             "banana.composer",
-            "composer must be the bottom-pinned last child"
+            "composer must be pinned directly above the status line"
         );
         assert!(!rendered.contains("UI tools only"));
         assert!(!rendered.contains("0 messages"));
@@ -2251,5 +2414,143 @@ mod tests {
         assert!(first.starts_with("ws-demo-s"));
         assert!(first.len() <= 256);
         assert!(!first.chars().any(char::is_control));
+    }
+
+    #[test]
+    fn chat_surface_renders_streaming_bubble_selector_and_error_feedback() {
+        let mut ui = sample_ui();
+        ui.model.loaded = true;
+        ui.model.source = "storage".into();
+        ui.model.persisted = true;
+        ui.model.default_provider = Some("magpie".into());
+        ui.model.providers = vec![model_ui::ModelProviderView {
+            name: "magpie".into(),
+            kind: "openai_chat_completions".into(),
+            base_url: Some("http://127.0.0.1:3425/v1".into()),
+            model: Some("deepseek-v4.1-flash-free".into()),
+            has_api_key: true,
+            api_key_source: Some("config".into()),
+            default: true,
+            allow_mock_test: false,
+        }];
+        ui.model.config_doc = json!({
+            "default": "magpie",
+            "providers": {
+                "magpie": {
+                    "kind": "openai_chat_completions",
+                    "model": "deepseek-v4.1-flash-free",
+                    "defaults": {"reasoning": {"effort": "max"}}
+                }
+            }
+        });
+        assert_eq!(
+            model_ui::selector_label(&ui, "ws-demo-s1"),
+            "magpie · deepseek-v4.1-flash-free max ▾"
+        );
+        {
+            let chat = ui.chats.get_mut("ws-demo-s1").unwrap();
+            chat.status = "running".into();
+            chat.model_stream = Some(model_ui::ModelStreamView {
+                phase: "streaming".into(),
+                provider: "magpie".into(),
+                model: "deepseek-v4.1-flash-free".into(),
+                effort: Some("max".into()),
+                text: "partial real answer".into(),
+                ttft_ms: Some(420),
+                tokens_per_second: Some(120.0),
+                total_tokens: Some(200),
+                cache_hit_percent: Some(50.0),
+                ..model_ui::ModelStreamView::default()
+            });
+        }
+        let streaming = build_chat_contribution(&ui, None);
+        clevis_ui::validate_contribution(&streaming).unwrap();
+        let UiNode::Card { children, .. } = find_node(&streaming, "banana.chat.streaming").unwrap()
+        else {
+            panic!("streaming bubble");
+        };
+        assert_eq!(
+            visible_text(&streaming),
+            visible_text(&streaming).to_lowercase(),
+            "visible text helper lowercases"
+        );
+        assert!(children.iter().any(
+            |child| matches!(child, UiNode::Text { text, .. } if text == "partial real answer")
+        ));
+        assert!(find_node(&streaming, "banana.model.ttft").is_some());
+        assert!(find_node(&streaming, "banana.model.speed").is_some());
+        assert!(find_node(&streaming, "banana.model.tokens").is_some());
+        assert!(find_node(&streaming, "banana.model.cache").is_some());
+        let UiNode::IconButton { action, icon, .. } = find_node(&streaming, "banana.send").unwrap()
+        else {
+            panic!("running send button");
+        };
+        assert_eq!(action, "chat.stop");
+        assert_eq!(*icon, clevis_ui::UiIcon::Close);
+
+        {
+            let chat = ui.chats.get_mut("ws-demo-s1").unwrap();
+            chat.status = "error".into();
+            chat.model_stream = None;
+            chat.error = Some(ChatErrorView {
+                code: "MODEL_ERROR".into(),
+                message: "missing credential".into(),
+                tool: None,
+            });
+        }
+        let failed = build_chat_contribution(&ui, None);
+        clevis_ui::validate_contribution(&failed).unwrap();
+        let UiNode::Text { text, .. } = find_node(&failed, "banana.chat.error").unwrap() else {
+            panic!("error panel text");
+        };
+        assert!(text.contains("MODEL_ERROR"));
+        assert!(text.contains("missing credential"));
+        assert!(find_node(&failed, "banana.chat.streaming").is_none());
+    }
+
+    #[test]
+    fn model_panel_and_menu_are_built_with_only_real_controls() {
+        let mut ui = sample_ui();
+        ui.model.loaded = true;
+        ui.model.default_provider = Some("magpie".into());
+        ui.model.providers = vec![model_ui::ModelProviderView {
+            name: "magpie".into(),
+            kind: "openai_chat_completions".into(),
+            base_url: Some("http://127.0.0.1:3425/v1".into()),
+            model: Some("model-a".into()),
+            has_api_key: true,
+            api_key_source: Some("env:LOCAL_KEY".into()),
+            default: true,
+            allow_mock_test: false,
+        }];
+        ui.model.config_doc = json!({
+            "default": "magpie",
+            "providers": {
+                "magpie": {
+                    "kind": "openai_chat_completions",
+                    "base_url": "http://127.0.0.1:3425/v1",
+                    "api_key_env": "LOCAL_KEY",
+                    "model": "model-a",
+                    "headers": {"X-Test": "1"}
+                }
+            }
+        });
+        ui.model.menu_open = true;
+        let menu_chat = build_chat_contribution(&ui, None);
+        clevis_ui::validate_contribution(&menu_chat).unwrap();
+        assert!(find_node(&menu_chat, "banana.model.menu").is_some());
+        let UiNode::Button { action, label, .. } =
+            find_node(&menu_chat, "banana.model.selector").unwrap()
+        else {
+            panic!("selector button");
+        };
+        assert_eq!(action, "model.menu.toggle");
+        assert!(label.contains("magpie") && label.contains("model-a"));
+        assert!(find_node(&menu_chat, "banana.model.panel.open").is_some());
+        assert!(find_node(&menu_chat, "banana.model.composer.attach").is_none());
+        let rendered = serde_json::to_string(&menu_chat).unwrap();
+        assert!(!rendered.contains("Paperclip"));
+        assert!(!rendered.contains("microphone"));
+        assert!(!rendered.contains("banana.composer.attach"));
     }
 }

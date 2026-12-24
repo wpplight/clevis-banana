@@ -13,7 +13,7 @@ use agent_contracts::{
 };
 use agent_model::{
     CancelToken, ChatMessage, ChatProvider, ChatRequest, ChatResponse, MockProvider,
-    ProviderErrorCode, ToolDefinition,
+    ProviderErrorCode, ReasoningOptions, ToolDefinition,
 };
 use agent_tools::{ToolCaller, ToolExecutionOptions, ToolRegistry};
 use banana_core::{BananaMachine, BananaState};
@@ -218,6 +218,7 @@ pub fn run_agent_loop<C: ContextPort, M: ModelPort, T: ToolsPort, B: BananaPort>
 
     let session_id = request.session_id.clone();
     let preset = request.preset;
+    let selection = ModelSelection::from(&request);
 
     let history = match context.history(ContextHistoryRequest {
         session_id: session_id.clone(),
@@ -512,7 +513,7 @@ pub fn run_agent_loop<C: ContextPort, M: ModelPort, T: ToolsPort, B: BananaPort>
                 );
             }
         };
-        let chat = build_chat_request(&session_id, preset, &snapshot, &history.entries);
+        let chat = build_chat_request(&session_id, preset, &snapshot, &history.entries, &selection);
         state.steps += 1;
         let response = match model.run_chat(chat) {
             Ok(response) => response,
@@ -1164,21 +1165,52 @@ fn strip_code_fence(text: &str) -> &str {
     rest.strip_suffix("```").unwrap_or(rest).trim_end()
 }
 
+/// Per-run model routing preferences selected in the UI.
+///
+/// These only affect provider/model/reasoning selection; the model request's
+/// system prompt and tool definitions stay frozen for the whole session.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ModelSelection {
+    provider: Option<String>,
+    model: Option<String>,
+    reasoning_effort: Option<String>,
+}
+
+impl ModelSelection {
+    fn from(request: &RunRequest) -> Self {
+        fn clean(value: &Option<String>) -> Option<String> {
+            value
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+        }
+        Self {
+            provider: clean(&request.provider),
+            model: clean(&request.model),
+            reasoning_effort: clean(&request.reasoning_effort),
+        }
+    }
+}
+
+/// Builds a provider request with a **frozen prefix**:
+///
+/// * the system prompt is static for the session/preset and never embeds the
+///   current UI element snapshot or tool-name list;
+/// * tool definitions are serialized in stable name order;
+/// * dynamic UI state is accessed through the fixed `list` tool (a stable
+///   meta-tool) instead of mutating the system prompt or earlier messages;
+/// * conversation history is appended at the tail by the context store, so a
+///   later request keeps the earlier system/tools/messages as an exact prefix.
 fn build_chat_request(
     session_id: &str,
     preset: AgentPreset,
     snapshot: &ToolListResponse,
     entries: &[ContextEntry],
+    selection: &ModelSelection,
 ) -> ChatRequest {
-    let tool_names = snapshot
-        .tools
-        .iter()
-        .map(|tool| tool.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let elements_json = serde_json::to_string(&snapshot.elements).unwrap_or_else(|_| "[]".into());
     let system_prompt = format!(
-        "You are the runtime agent for Banana. Use the provided tools step by step to complete the user's goal. When the task is complete, respond with a concise final answer. Do not invent tools or output shell commands. Tools that require approval are handled by the runtime and are never auto-confirmed.\n你是 Banana 的 runtime agent，用提供的工具逐步完成任务，完成后给出简洁的最终回答，不要发明工具或输出 shell 命令，需要审批的工具由 runtime 处理，不会自动确认。\nSession: {session_id}\nPreset: {}\nAvailable tools: {tool_names}\nUI elements (JSON): {elements_json}",
+        "You are the runtime agent for Banana. Use the provided tools step by step to complete the user's goal. When the task is complete, respond with a concise final answer. Do not invent tools or output shell commands. Tools that require approval are handled by the runtime and are never auto-confirmed. Call the `list` tool to inspect the current UI elements before targeting a selector.\n你是 Banana 的 runtime agent，用提供的工具逐步完成任务，完成后给出简洁的最终回答，不要发明工具或输出 shell 命令，需要审批的工具由 runtime 处理，不会自动确认。\nSession: {session_id}\nPreset: {}\n",
         preset.as_str()
     );
     let mut messages = Vec::with_capacity(entries.len() + 1);
@@ -1220,7 +1252,7 @@ fn build_chat_request(
             }
         }
     }
-    let tools = snapshot
+    let mut tools: Vec<ToolDefinition> = snapshot
         .tools
         .iter()
         .map(|tool| ToolDefinition {
@@ -1230,9 +1262,21 @@ fn build_chat_request(
             strict: None,
         })
         .collect();
+    tools.sort_by(|left, right| left.name.cmp(&right.name));
+    let reasoning = selection
+        .reasoning_effort
+        .as_ref()
+        .filter(|effort| !effort.trim().is_empty())
+        .map(|effort| ReasoningOptions {
+            effort: Some(effort.trim().to_string()),
+            ..ReasoningOptions::default()
+        });
     ChatRequest {
+        provider: selection.provider.clone(),
+        model: selection.model.clone(),
         messages,
         tools,
+        reasoning,
         session_id: Some(session_id.to_string()),
         preset: Some(preset),
         ..ChatRequest::default()
@@ -1555,6 +1599,9 @@ mod tests {
             timeout_ms: None,
             resume: false,
             cancel_pending: false,
+            provider: None,
+            model: None,
+            reasoning_effort: None,
         }
     }
 
@@ -1568,6 +1615,9 @@ mod tests {
             timeout_ms: None,
             resume: true,
             cancel_pending: false,
+            provider: None,
+            model: None,
+            reasoning_effort: None,
         }
     }
 
@@ -1747,6 +1797,9 @@ mod tests {
                 timeout_ms: None,
                 resume: true,
                 cancel_pending: true,
+                provider: None,
+                model: None,
+                reasoning_effort: None,
             })
             .unwrap();
         assert_eq!(cancelled.status, RunStatus::Cancelled);
@@ -1910,8 +1963,9 @@ mod tests {
         let system_text = system.content.as_deref().unwrap();
         assert!(system_text.contains("Session: s-multi"));
         assert!(system_text.contains("Preset: normal"));
-        assert!(system_text.contains("Available tools:"));
-        assert!(system_text.contains("UI elements (JSON):"));
+        assert!(!system_text.contains("Available tools:"));
+        assert!(!system_text.contains("UI elements (JSON):"));
+        assert!(system_text.contains("`list` tool"));
         let assistant_call = second
             .messages
             .iter()
@@ -2573,5 +2627,121 @@ mod tests {
         assert!(model.requests.is_empty());
         assert!(banana.events.is_empty());
         assert!(history(&store, "demo").is_empty());
+    }
+
+    #[test]
+    fn model_request_prefix_is_frozen_across_snapshots_and_turns() {
+        let adapter = Arc::new(MemoryUiAdapter::demo());
+        let mut registry = ToolRegistry::new(Box::new(SharedAdapter(Arc::clone(&adapter))));
+        let mut tools_port = &mut registry;
+        let snapshot_a = tools_port
+            .list(ToolListRequest {
+                session_id: Some("s-prefix".into()),
+                preset: AgentPreset::Normal,
+            })
+            .unwrap();
+        let mut snapshot_b = snapshot_a.clone();
+        snapshot_b.elements.push(UiElement {
+            id: "demo.extra".into(),
+            label: "Extra".into(),
+            kind: "button".into(),
+            disabled: false,
+            bounds: None,
+        });
+        let selection = ModelSelection {
+            provider: Some("magpie".into()),
+            model: Some("model-a".into()),
+            reasoning_effort: Some("max".into()),
+        };
+        let mut store = ContextStore::default();
+        store.append(ContextAppendRequest {
+            session_id: "s-prefix".into(),
+            role: ContextRole::User,
+            content: "hello".into(),
+            preset: Some(AgentPreset::Normal),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            is_error: None,
+        });
+        let history_one = history(&store, "s-prefix");
+        let request_one = build_chat_request(
+            "s-prefix",
+            AgentPreset::Normal,
+            &snapshot_a,
+            &history_one,
+            &selection,
+        );
+        let request_other_snapshot = build_chat_request(
+            "s-prefix",
+            AgentPreset::Normal,
+            &snapshot_b,
+            &history_one,
+            &selection,
+        );
+        assert_eq!(request_one.messages, request_other_snapshot.messages);
+        assert_eq!(request_one.tools, request_other_snapshot.tools);
+        assert_eq!(request_one.provider.as_deref(), Some("magpie"));
+        assert_eq!(request_one.model.as_deref(), Some("model-a"));
+        assert_eq!(
+            request_one
+                .reasoning
+                .as_ref()
+                .and_then(|reasoning| reasoning.effort.as_deref()),
+            Some("max")
+        );
+        let system = request_one
+            .messages
+            .first()
+            .unwrap()
+            .content
+            .clone()
+            .unwrap();
+        assert!(system.contains("Session: s-prefix"));
+        assert!(system.contains("Preset: normal"));
+        assert!(!system.contains("UI elements (JSON)"));
+        assert!(!system.contains("demo."));
+        let tool_names: Vec<&str> = request_one
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        let mut sorted = tool_names.clone();
+        sorted.sort_unstable();
+        assert_eq!(tool_names, sorted);
+        store.append(ContextAppendRequest {
+            session_id: "s-prefix".into(),
+            role: ContextRole::Assistant,
+            content: "done".into(),
+            preset: Some(AgentPreset::Normal),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            is_error: None,
+        });
+        store.append(ContextAppendRequest {
+            session_id: "s-prefix".into(),
+            role: ContextRole::User,
+            content: "follow up".into(),
+            preset: Some(AgentPreset::Normal),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+            is_error: None,
+        });
+        let history_two = history(&store, "s-prefix");
+        let request_two = build_chat_request(
+            "s-prefix",
+            AgentPreset::Normal,
+            &snapshot_b,
+            &history_two,
+            &selection,
+        );
+        assert!(request_two.messages.len() > request_one.messages.len());
+        assert_eq!(
+            &request_two.messages[..request_one.messages.len()],
+            &request_one.messages[..]
+        );
+        assert_eq!(request_two.tools, request_one.tools);
     }
 }

@@ -229,6 +229,9 @@ def grant_all():
         ("agent-banana", "/agent/workspace"),
         ("agent-banana", "/ui/agent-banana-state"),
         ("agent-banana", "/ui/bridge"),
+        ("agent-banana", "/agent/model"),
+        ("agent-model", "/common/storage"),
+        ("agent-model", "/ui/agent-banana-state"),
     ]:
         grant(plugin, target)
 
@@ -250,6 +253,28 @@ def reload_plugins():
             capture_output=True,
         )
         assert result.returncode == 0, (name, result.stdout, result.stderr)
+
+
+def configure_test_model():
+    # Isolated deterministic UI test: explicitly opt into the mock provider
+    # instead of letting an unconfigured host pretend a mock reply is real.
+    config = {"kind": "mock", "allow_mock_test": True}
+    result = subprocess.run(
+        [
+            CLEVIS,
+            "config",
+            "set",
+            "agent-model",
+            "--json",
+            json.dumps(config, separators=(",", ":")),
+            "--socket",
+            SOCK,
+        ],
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    return config
 
 
 def renderer_info():
@@ -736,6 +761,7 @@ def warm_overlay_pixels(image, win_w, win_h):
 try:
     start_host()
     grant_all()
+    configure_test_model()
     reload_plugins()
     info_initial = wait_renderer_ready()
     assert info_initial.get("theme_mode") == "dark", info_initial
@@ -819,11 +845,22 @@ try:
     send_node = find_node(chat_surface, "banana.send")
     assert send_node["type"] == "icon_button" and send_node["action"] == "chat.send", send_node
     assert send_node.get("shape") == "circle" and send_node.get("icon") == "send", send_node
+    assert input_node.get("placeholder") == "问任何问题", input_node
     composer = find_node(chat_surface, "banana.composer")
-    assert composer["type"] == "composer" and composer.get("model") == "Clevis agent", composer
+    assert composer["type"] == "composer" and composer.get("model") is None and composer.get("hint") is None, composer
     assert find_node(chat_surface, "banana.composer.toolbar")["type"] == "toolbar"
+    selector = find_node(chat_surface, "banana.model.selector")
+    assert selector["type"] == "button" and selector["action"] == "model.menu.toggle", selector
+    assert selector.get("compact") is True, selector
+    new_chat = find_node(chat_surface, "banana.composer.new_chat")
+    assert new_chat["type"] == "icon_button" and new_chat["action"] == "chat.new", new_chat
+    assert find_node(chat_surface, "banana.composer.attach") is None
+    assert find_node(chat_surface, "banana.composer.plus") is None
+    assert "Paperclip" not in payload_text(chat_surface)
+    assert "mic" not in visible_text(chat_surface).lower()
     assert find_node(chat_surface, "banana.messages.col")["type"] == "column"
     assert find_node(chat_surface, "banana.chat.status_line") is not None
+    assert find_node(chat_surface, "banana.chat.disclaimer") is not None
     sidebar_root = sidebar["contribution"]["root"]
     assert sidebar_root.get("padding_bottom", 0) >= 84, sidebar_root
     sidebar_scroll = find_node(sidebar, "banana.sidebar.scroll")
@@ -832,9 +869,12 @@ try:
     assert "banana.sidebar.ws.0.session.0" in scroll_ids
     assert "banana.sidebar.settings" not in scroll_ids
     chat_children = chat_surface["contribution"]["root"].get("children", [])
-    assert chat_children and chat_children[-1].get("id") == "banana.composer", chat_children[-1]
-    settings_row = find_node(sidebar, "banana.sidebar.settings")
-    assert settings_row["type"] == "list_row" and settings_row["action"] == "shell.settings.open", settings_row
+    assert chat_children and chat_children[-1].get("id") == "banana.model.status_line", chat_children[-1]
+    assert chat_children[-2].get("id") == "banana.composer", chat_children[-2]
+    # The shell's gear orb is the single settings entry; the Banana sidebar
+    # must not duplicate a Settings row or its subtitle.
+    assert find_node(sidebar, "banana.sidebar.settings") is None
+    assert "Appearance, grants and plugins" not in payload_text(sidebar)
     assert find_node(sidebar, "banana.sidebar.projects.header")["type"] == "section_header"
     assert find_node(sidebar, "banana.sidebar.ws.0.new")["type"] == "icon_button"
     assert node_field(chat_surface, "banana.chat.preset") == "normal"
@@ -1185,6 +1225,7 @@ try:
     time.sleep(0.3)
     start_host()
     grant_all()
+    configure_test_model()
     reload_plugins()
     restarted_info = wait_renderer_ready()
     assert restarted_info.get("theme_mode") == "light", restarted_info

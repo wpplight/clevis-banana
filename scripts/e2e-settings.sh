@@ -108,7 +108,7 @@ for pair in "agent-tools:/agent/ui" "agent-ui:/ui/render/r-gpui" \
             "agent-runtime:/agent/tools" "agent-runtime:/ui/agent-banana-state" \
             "agent-banana:/agent/runtime" "agent-banana:/agent/context" \
             "agent-banana:/agent/workspace" "agent-banana:/ui/agent-banana-state" \
-            "agent-banana:/ui/bridge"; do
+            "agent-banana:/ui/bridge" "agent-banana:/agent/model" "agent-model:/common/storage" "agent-model:/ui/agent-banana-state"; do
   plugin="${pair%%:*}"
   target="${pair#*:}"
   "$CLEVIS" grant "$plugin" "$target" --socket "$SOCK" >/dev/null
@@ -150,11 +150,12 @@ def load(path):
 
 data = load(sys.argv[1])
 elements = {e.get("node_id"): e for e in data["elements"]}
-for required in ["banana.sidebar.avatar", "banana.sidebar.banana", "banana.input", "banana.send"]:
+for required in ["banana.sidebar.avatar", "banana.sidebar.banana", "banana.input", "banana.send", "banana.model.selector"]:
     assert required in elements, f"missing {required} in {sorted(elements)}"
+assert "banana.sidebar.settings" not in elements, sorted(elements)
 assert not any(str(node).startswith("banana.panel") for node in elements), sorted(elements)
 assert not any(str(node).startswith("banana.agent") for node in elements), sorted(elements)
-print("home canvas: two full-bleed columns, direct Banana chat entry present, overlay hidden")
+print("home canvas: two full-bleed columns, direct Banana chat entry + model selector present, single gear settings entry, overlay hidden")
 PY
 
 "$CLEVIS" call /ui/render/r-gpui screenshot --socket "$SOCK" \
@@ -272,8 +273,9 @@ def load(path):
 
 data = load(sys.argv[1])
 nodes = {e.get("node_id"): e for e in data["elements"]}
-for required in ["banana.input", "banana.send", "banana.sidebar.avatar", "banana.sidebar.banana"]:
+for required in ["banana.input", "banana.send", "banana.sidebar.avatar", "banana.sidebar.banana", "banana.model.selector"]:
     assert required in nodes, f"missing restored {required} in {sorted(nodes)}"
+assert "banana.sidebar.settings" not in nodes, sorted(nodes)
 assert not any(str(node).startswith("banana.agent") for node in nodes), sorted(nodes)
 assert "clevis.general.preview.button" not in nodes, sorted(nodes)
 print("home canvas restored after closing settings")

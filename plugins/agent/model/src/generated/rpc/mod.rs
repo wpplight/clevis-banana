@@ -2,7 +2,7 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0xe55c8c3909056aff;
+pub const INTERFACE_HASH: u64 = 0xeb0f6dba0c74be68;
 pub const PLUGIN_ID: &str = "agent-model";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const PLUGIN_DESCRIPTION: &str = "Agent model plugin exposing a provider registry with OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, Google Gemini and deterministic mock adapters, plus an optional persistent outbound egress gateway";
@@ -55,6 +55,23 @@ pub mod types {
 }
 
 pub mod imports {
+    pub mod ui_agent_banana_state {
+        pub const PATH: &str = "/ui/agent-banana-state";
+        pub const VERSION: u32 = 1;
+        pub const OPTIONAL: bool = true;
+        pub const DESCRIPTION: &str = "Optional Banana state service receiving live model stream snapshots for the home UI";
+        pub const STREAM_SET: &str = "stream_set";
+        pub const STREAM_SET_KIND: &str = "rpc";
+        pub struct Client<'a> { host: &'a clevis_plugin_sdk::HostContext }
+        impl<'a> Client<'a> {
+            pub fn new(host: &'a clevis_plugin_sdk::HostContext) -> Self { Self { host } }
+            pub fn stream_set(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, STREAM_SET, payload)?;
+                Ok(reply)
+            }
+        }
+    }
     pub mod common_storage {
         pub const PATH: &str = "/common/storage";
         pub const VERSION: u32 = 1;
@@ -112,5 +129,11 @@ pub mod provides {
         pub const PROVIDERS_KIND: &str = "rpc";
         pub const DISCOVER: &str = "discover";
         pub const DISCOVER_KIND: &str = "rpc";
+        pub const CONFIG_GET: &str = "config_get";
+        pub const CONFIG_GET_KIND: &str = "rpc";
+        pub const CONFIG_SET: &str = "config_set";
+        pub const CONFIG_SET_KIND: &str = "rpc";
+        pub const STREAM_STATE: &str = "stream_state";
+        pub const STREAM_STATE_KIND: &str = "rpc";
     }
 }

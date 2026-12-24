@@ -2,7 +2,7 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0xc90406b64c2fd0dd;
+pub const INTERFACE_HASH: u64 = 0xedf645c39c49f5e4;
 pub const PLUGIN_ID: &str = "agent-banana";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const PLUGIN_DESCRIPTION: &str = "Banana super-agent coordinator owning the full-bleed two-column home UI, workspace/session sidebar, direct chat and runtime coordination";
@@ -28,6 +28,51 @@ pub mod imports {
             pub fn cancel(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
                 let payload = payload;
                 let reply = self.host.invoke(PATH, CANCEL, payload)?;
+                Ok(reply)
+            }
+        }
+    }
+    pub mod agent_model {
+        pub const PATH: &str = "/agent/model";
+        pub const VERSION: u32 = 1;
+        pub const OPTIONAL: bool = false;
+        pub const DESCRIPTION: &str = "Model provider service used by Banana for real model configuration, model discovery, streaming status and provider diagnostics";
+        pub const PROVIDERS: &str = "providers";
+        pub const PROVIDERS_KIND: &str = "rpc";
+        pub const DISCOVER: &str = "discover";
+        pub const DISCOVER_KIND: &str = "rpc";
+        pub const CONFIG_GET: &str = "config_get";
+        pub const CONFIG_GET_KIND: &str = "rpc";
+        pub const CONFIG_SET: &str = "config_set";
+        pub const CONFIG_SET_KIND: &str = "rpc";
+        pub const STREAM_STATE: &str = "stream_state";
+        pub const STREAM_STATE_KIND: &str = "rpc";
+        pub struct Client<'a> { host: &'a clevis_plugin_sdk::HostContext }
+        impl<'a> Client<'a> {
+            pub fn new(host: &'a clevis_plugin_sdk::HostContext) -> Self { Self { host } }
+            pub fn providers(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, PROVIDERS, payload)?;
+                Ok(reply)
+            }
+            pub fn discover(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, DISCOVER, payload)?;
+                Ok(reply)
+            }
+            pub fn config_get(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, CONFIG_GET, payload)?;
+                Ok(reply)
+            }
+            pub fn config_set(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, CONFIG_SET, payload)?;
+                Ok(reply)
+            }
+            pub fn stream_state(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, STREAM_STATE, payload)?;
                 Ok(reply)
             }
         }
@@ -100,6 +145,8 @@ pub mod imports {
         pub const FLY_TO_KIND: &str = "rpc";
         pub const CANCEL: &str = "cancel";
         pub const CANCEL_KIND: &str = "rpc";
+        pub const STREAM_STATE: &str = "stream_state";
+        pub const STREAM_STATE_KIND: &str = "rpc";
         pub struct Client<'a> { host: &'a clevis_plugin_sdk::HostContext }
         impl<'a> Client<'a> {
             pub fn new(host: &'a clevis_plugin_sdk::HostContext) -> Self { Self { host } }
@@ -121,6 +168,11 @@ pub mod imports {
             pub fn cancel(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
                 let payload = payload;
                 let reply = self.host.invoke(PATH, CANCEL, payload)?;
+                Ok(reply)
+            }
+            pub fn stream_state(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, STREAM_STATE, payload)?;
                 Ok(reply)
             }
         }

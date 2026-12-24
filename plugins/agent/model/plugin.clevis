@@ -37,6 +37,11 @@ struct StorageListResponse {
   keys: list<string>
 }
 
+import /ui/agent-banana-state 1 optional {
+  description Optional Banana state service receiving live model stream snapshots for the home UI
+  rpc stream_set(bytes) -> bytes
+}
+
 import /common/storage 1 optional {
   description Shared path-mapped storage service used by the optional persistent egress registry
   rpc put(StoragePutRequest) -> bool
@@ -53,4 +58,7 @@ provide /agent/model 1 {
   stream stream_chat(bytes) -> stream bytes
   rpc providers(bytes) -> bytes
   rpc discover(bytes) -> bytes
+  rpc config_get(bytes) -> bytes
+  rpc config_set(bytes) -> bytes
+  rpc stream_state(bytes) -> bytes
 }

@@ -26,6 +26,15 @@ pub struct RunRequest {
     /// Requires `resume=true`.
     #[serde(default)]
     pub cancel_pending: bool,
+    /// Optional provider route selected for this run's model requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Optional model id selected for this run's model requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Optional reasoning/thinking effort selected for this run's model requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
