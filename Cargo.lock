@@ -66,6 +66,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-workspace"
+version = "0.1.0"
+dependencies = [
+ "agent-contracts",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -142,7 +152,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "clevis-abi"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=71f25cd1857eb10cc6e1a68dc7ae8826356259dc#71f25cd1857eb10cc6e1a68dc7ae8826356259dc"
+source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=dacaf329a31fc83e11c53ae457ca5f5657ae302c#dacaf329a31fc83e11c53ae457ca5f5657ae302c"
 
 [[package]]
 name = "clevis-agent-banana"
@@ -152,6 +162,18 @@ dependencies = [
  "clevis-plugin-sdk",
  "clevis-rpc",
  "clevis-ui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "clevis-agent-banana-state"
+version = "0.1.0"
+dependencies = [
+ "agent-contracts",
+ "banana-core",
+ "clevis-plugin-sdk",
+ "clevis-rpc",
  "serde",
  "serde_json",
 ]
@@ -220,9 +242,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "clevis-agent-workspace"
+version = "0.1.0"
+dependencies = [
+ "agent-contracts",
+ "agent-workspace",
+ "clevis-plugin-sdk",
+ "clevis-rpc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "clevis-manifest"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=71f25cd1857eb10cc6e1a68dc7ae8826356259dc#71f25cd1857eb10cc6e1a68dc7ae8826356259dc"
+source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=dacaf329a31fc83e11c53ae457ca5f5657ae302c#dacaf329a31fc83e11c53ae457ca5f5657ae302c"
 dependencies = [
  "thiserror 1.0.69",
 ]
@@ -230,7 +264,7 @@ dependencies = [
 [[package]]
 name = "clevis-plugin-sdk"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=71f25cd1857eb10cc6e1a68dc7ae8826356259dc#71f25cd1857eb10cc6e1a68dc7ae8826356259dc"
+source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=dacaf329a31fc83e11c53ae457ca5f5657ae302c#dacaf329a31fc83e11c53ae457ca5f5657ae302c"
 dependencies = [
  "bincode",
  "clevis-abi",
@@ -240,7 +274,7 @@ dependencies = [
 [[package]]
 name = "clevis-rpc"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=71f25cd1857eb10cc6e1a68dc7ae8826356259dc#71f25cd1857eb10cc6e1a68dc7ae8826356259dc"
+source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=dacaf329a31fc83e11c53ae457ca5f5657ae302c#dacaf329a31fc83e11c53ae457ca5f5657ae302c"
 dependencies = [
  "bincode",
  "clevis-manifest",
@@ -251,7 +285,7 @@ dependencies = [
 [[package]]
 name = "clevis-ui"
 version = "0.1.0"
-source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=71f25cd1857eb10cc6e1a68dc7ae8826356259dc#71f25cd1857eb10cc6e1a68dc7ae8826356259dc"
+source = "git+https://github.com/Nexus-Aethra/clevis.git?rev=dacaf329a31fc83e11c53ae457ca5f5657ae302c#dacaf329a31fc83e11c53ae457ca5f5657ae302c"
 dependencies = [
  "serde",
  "serde_json",

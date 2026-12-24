@@ -7,12 +7,15 @@ members = [
   "crates/agent-ui",
   "crates/banana-core",
   "crates/agent-runtime",
+  "crates/agent-workspace",
   "plugins/agent/context",
   "plugins/agent/model",
   "plugins/agent/tools",
   "plugins/agent/ui",
   "plugins/agent/banana",
   "plugins/agent/runtime",
+  "plugins/agent/workspace",
+  "plugins/agent/banana-state",
 ]
 resolver = "2"
 
@@ -32,13 +35,14 @@ agent-tools = { path = "crates/agent-tools" }
 agent-ui = { path = "crates/agent-ui" }
 banana-core = { path = "crates/banana-core" }
 agent-runtime = { path = "crates/agent-runtime" }
+agent-workspace = { path = "crates/agent-workspace" }
 # Clevis main pinned to an explicit revision after converging the UI capability branch:
 # image/svg/overlay/scroll/media nodes, chrome plain, draggable overlays, text_input
 # autofocus/escape_action, type_text input, Panel style extensions and the General
 # appearance category.
-clevis-plugin-sdk = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "71f25cd1857eb10cc6e1a68dc7ae8826356259dc" }
-clevis-rpc = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "71f25cd1857eb10cc6e1a68dc7ae8826356259dc" }
-clevis-ui = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "71f25cd1857eb10cc6e1a68dc7ae8826356259dc" }
+clevis-plugin-sdk = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "dacaf329a31fc83e11c53ae457ca5f5657ae302c" }
+clevis-rpc = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "dacaf329a31fc83e11c53ae457ca5f5657ae302c" }
+clevis-ui = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "dacaf329a31fc83e11c53ae457ca5f5657ae302c" }
 
 [profile.release]
 lto = "fat"
