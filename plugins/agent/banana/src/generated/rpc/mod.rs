@@ -5,7 +5,7 @@ pub const STATE_SCHEMA: u32 = 1;
 pub const INTERFACE_HASH: u64 = 0xc90406b64c2fd0dd;
 pub const PLUGIN_ID: &str = "agent-banana";
 pub const PLUGIN_VERSION: &str = "0.1.0";
-pub const PLUGIN_DESCRIPTION: &str = "Banana super-agent coordinator owning the Codex-style three-column home UI, workspace/session sidebar, direct chat, context panel and runtime coordination";
+pub const PLUGIN_DESCRIPTION: &str = "Banana super-agent coordinator owning the full-bleed two-column home UI, workspace/session sidebar, direct chat and runtime coordination";
 
 pub mod imports {
     pub mod agent_runtime {
