@@ -27,9 +27,16 @@ use serde_json::{json, Value};
 
 const HOME_SURFACE_ID: &str = "banana.home";
 const SIDEBAR_SURFACE_ID: &str = "banana.home.sidebar";
+const CONTEXT_SURFACE_ID: &str = "banana.home.context";
 const AGENT_SURFACE_ID: &str = "banana.agent";
-const ALL_SURFACE_IDS: [&str; 3] = [SIDEBAR_SURFACE_ID, HOME_SURFACE_ID, AGENT_SURFACE_ID];
+const ALL_SURFACE_IDS: [&str; 4] = [
+    SIDEBAR_SURFACE_ID,
+    HOME_SURFACE_ID,
+    CONTEXT_SURFACE_ID,
+    AGENT_SURFACE_ID,
+];
 const TICK_INTERVAL: Duration = Duration::from_millis(33);
+const STATE_POLL_INTERVAL: Duration = Duration::from_millis(150);
 const WORKSPACE_REFRESH_INTERVAL: Duration = Duration::from_millis(750);
 const MAX_CHAT_MESSAGE_BYTES: usize = 8 * 1024;
 const MAX_DISPLAY_MESSAGES: usize = 30;
@@ -227,6 +234,7 @@ struct UiState {
     initialized: bool,
     active_session_id: String,
     agent_expanded: bool,
+    context_tab: String,
     chats: HashMap<String, ChatState>,
     workspaces: Vec<WorkspaceView>,
     sessions: Vec<SessionView>,
@@ -239,6 +247,7 @@ impl Default for UiState {
             initialized: false,
             active_session_id: String::new(),
             agent_expanded: false,
+            context_tab: "session".into(),
             chats: HashMap::new(),
             workspaces: Vec::new(),
             sessions: Vec::new(),
@@ -820,6 +829,15 @@ fn set_bridge_error(shared: &Shared, error: Option<String>) {
         .unwrap_or_else(|error| error.into_inner()) = error;
 }
 
+fn tone_for_banana_state(state: &str) -> UiTone {
+    match state {
+        "thinking" | "acting" => UiTone::Info,
+        "flying" => UiTone::Warning,
+        "idle" => UiTone::Success,
+        _ => UiTone::Neutral,
+    }
+}
+
 fn tone_for_chat_status(status: &str) -> UiTone {
     match status {
         "completed" => UiTone::Success,
@@ -865,12 +883,24 @@ fn pending_summary(pending: &[ChatPendingView]) -> String {
         .join(", ")
 }
 
+fn string_field(value: &Value, field: &str) -> Option<String> {
+    value.get(field).and_then(Value::as_str).map(str::to_string)
+}
+
+fn state_kind(state_status: &Value) -> String {
+    let state = string_field(state_status, "state").unwrap_or_else(|| "idle".into());
+    state
+        .split(|ch: char| ch.is_whitespace() || ch == '{')
+        .next()
+        .unwrap_or("idle")
+        .to_ascii_lowercase()
+}
+
 fn home_contribution(
     surface_id: &str,
     title: &str,
     slot: UiSlot,
     order: i32,
-    chrome: UiChrome,
     root: UiNode,
 ) -> UiContribution {
     UiContribution {
@@ -879,7 +909,7 @@ fn home_contribution(
         title: Some(title.into()),
         window: "home".into(),
         category: None,
-        chrome: Some(chrome),
+        chrome: Some(UiChrome::Plain),
         slot,
         order,
         root,
@@ -894,11 +924,19 @@ fn build_chat_contribution(ui: &UiState, bridge_error: Option<&str>) -> UiContri
     home_ui::build_chat_contribution(ui, bridge_error)
 }
 
+fn build_context_contribution(
+    ui: &UiState,
+    state_status: &Value,
+    bridge_error: Option<&str>,
+) -> UiContribution {
+    home_ui::build_context_contribution(ui, state_status, bridge_error)
+}
+
 fn build_agent_contribution(ui: &UiState, bridge_error: Option<&str>) -> UiContribution {
     home_ui::build_agent_contribution(ui, bridge_error)
 }
 
-fn build_all_contributions(shared: &Shared) -> Vec<(String, UiContribution)> {
+fn build_all_contributions(shared: &Shared, state_status: &Value) -> Vec<(String, UiContribution)> {
     let bridge_error = shared.bridge_error_text();
     let ui = shared.lock_ui();
     vec![
@@ -909,6 +947,10 @@ fn build_all_contributions(shared: &Shared) -> Vec<(String, UiContribution)> {
         (
             HOME_SURFACE_ID.into(),
             build_chat_contribution(&ui, bridge_error.as_deref()),
+        ),
+        (
+            CONTEXT_SURFACE_ID.into(),
+            build_context_contribution(&ui, state_status, bridge_error.as_deref()),
         ),
         (
             AGENT_SURFACE_ID.into(),
@@ -964,6 +1006,7 @@ fn merged_status(shared: &Shared) -> Value {
         map.insert("sessions".into(), json!(ui.sessions));
         map.insert("home_surface".into(), json!(HOME_SURFACE_ID));
         map.insert("sidebar_surface".into(), json!(SIDEBAR_SURFACE_ID));
+        map.insert("context_surface".into(), json!(CONTEXT_SURFACE_ID));
         map.insert("agent_surface".into(), json!(AGENT_SURFACE_ID));
         map.insert("surfaces".into(), json!(ALL_SURFACE_IDS));
     }
@@ -972,6 +1015,7 @@ fn merged_status(shared: &Shared) -> Value {
 
 fn run_worker(shared: Arc<Shared>, instance_token: String) {
     let mut next_init_retry = Instant::now();
+    let mut next_state_poll = Instant::now();
     let mut next_workspace_refresh = Instant::now();
     let mut next_publish = Instant::now();
     let mut next_heartbeat = Instant::now();
@@ -979,6 +1023,7 @@ fn run_worker(shared: Arc<Shared>, instance_token: String) {
     let mut any_surface_published = false;
     let mut published_this_instance: std::collections::HashSet<String> =
         std::collections::HashSet::new();
+    let mut state_status: Option<Value> = None;
 
     while !shared.stop.load(Ordering::Acquire) {
         let now = Instant::now();
@@ -1001,10 +1046,17 @@ fn run_worker(shared: Arc<Shared>, instance_token: String) {
             next_workspace_refresh = now + WORKSPACE_REFRESH_INTERVAL;
         }
 
+        if now >= next_state_poll {
+            state_status = Some(shared.current_state_status());
+            next_state_poll = now + STATE_POLL_INTERVAL;
+        }
+        let status_snapshot = state_status
+            .clone()
+            .unwrap_or_else(|| shared.current_state_status());
         let mut pass_attempts = 0usize;
         loop {
             let generation = shared.generation.load(Ordering::SeqCst);
-            let contributions = build_all_contributions(&shared);
+            let contributions = build_all_contributions(&shared, &status_snapshot);
             let mut restart_pass = false;
             for (surface_id, contribution) in contributions {
                 if Instant::now() < next_publish {
@@ -1390,6 +1442,23 @@ fn handle_ui_action(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, RpcError
             select_normal_session(shared, &session_id)?;
             json!({"session_id": session_id, "active_session_id": session_id, "focused": true})
         }
+        (_, "context.tab") => {
+            let tab = request
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("tab"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if !matches!(tab, "session" | "context" | "tools") {
+                return Err(RpcError::new(
+                    "BAD_REQUEST",
+                    "context.tab requires tab payload (session|context|tools)",
+                ));
+            }
+            shared.lock_ui().context_tab = tab.to_string();
+            json!({"tab": tab})
+        }
         (_, "session.new") => {
             let workspace_id = request
                 .payload
@@ -1418,7 +1487,8 @@ fn handle_ui_action(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, RpcError
     }
     shared.generation.fetch_add(1, Ordering::SeqCst);
 
-    let built = build_all_contributions(shared);
+    let state_status = shared.current_state_status();
+    let built = build_all_contributions(shared, &state_status);
     let mut updated = None;
     {
         let mut publish = shared.lock_publish();
@@ -1784,15 +1854,7 @@ mod tests {
         clevis_ui::validate_contribution(&sidebar).unwrap();
         assert_eq!(sidebar.surface_id, SIDEBAR_SURFACE_ID);
         assert_eq!(sidebar.slot, UiSlot::Left);
-        assert_eq!(sidebar.chrome, Some(UiChrome::Bleed));
-        assert!(matches!(
-            sidebar.root,
-            UiNode::Pane {
-                grow: true,
-                padding_bottom: Some(76),
-                ..
-            }
-        ));
+        assert_eq!(sidebar.chrome, Some(UiChrome::Plain));
         let rendered = serde_json::to_string(&sidebar).unwrap();
         for needle in [
             "Super Banana",
@@ -1839,15 +1901,7 @@ mod tests {
         clevis_ui::validate_contribution(&chat).unwrap();
         assert_eq!(chat.surface_id, HOME_SURFACE_ID);
         assert_eq!(chat.slot, UiSlot::Center);
-        assert_eq!(chat.chrome, Some(UiChrome::Bleed));
-        assert!(matches!(
-            chat.root,
-            UiNode::Pane {
-                grow: true,
-                padding_bottom: Some(20),
-                ..
-            }
-        ));
+        assert_eq!(chat.chrome, Some(UiChrome::Plain));
         let rendered = serde_json::to_string(&chat).unwrap();
         for needle in [
             "Release checklist",
@@ -2017,6 +2071,60 @@ mod tests {
         assert!(find_node(&agent, "banana.agent.chat").is_none());
         assert!(find_node(&agent, "banana.agent.entry").is_some());
         assert_eq!(ui.chats[BANANA_SINGLETON_SESSION_ID].messages.len(), 2);
+    }
+
+    #[test]
+    fn context_shows_normal_session_and_banana_entry_without_settings_surface() {
+        let ui = sample_ui();
+        let context = build_context_contribution(&ui, &state_json("idle", 0.0, 0.0), None);
+        clevis_ui::validate_contribution(&context).unwrap();
+        let rendered = serde_json::to_string(&context).unwrap();
+        for needle in [
+            "Release checklist",
+            "Demo Project",
+            "UI actions",
+            "Super Banana",
+            "banana.context.banana.open",
+        ] {
+            assert!(rendered.contains(needle), "missing {needle}");
+        }
+        assert!(!rendered.contains("UI tools only"));
+        let UiNode::Tabs { tabs, .. } = find_node(&context, "banana.context.tabs").unwrap() else {
+            panic!("context tabs");
+        };
+        assert_eq!(tabs.len(), 3);
+        assert!(tabs
+            .iter()
+            .any(|tab| tab.id == "banana.context.tab.session" && tab.selected));
+        assert!(find_node(&context, "banana.context.session.panel").is_some());
+        assert!(!ALL_SURFACE_IDS.contains(&"banana.panel"));
+    }
+
+    #[test]
+    fn context_tabs_switch_to_runtime_and_tools_views() {
+        let mut ui = sample_ui();
+        ui.context_tab = "tools".into();
+        let tools = build_context_contribution(&ui, &state_json("idle", 0.0, 0.0), None);
+        clevis_ui::validate_contribution(&tools).unwrap();
+        assert!(find_node(&tools, "banana.context.tools.panel").is_some());
+        assert!(find_node(&tools, "banana.context.session.panel").is_none());
+        let UiNode::Tabs { tabs, .. } = find_node(&tools, "banana.context.tabs").unwrap() else {
+            panic!("context tabs");
+        };
+        assert!(tabs
+            .iter()
+            .any(|tab| tab.id == "banana.context.tab.tools" && tab.selected));
+        ui.context_tab = "context".into();
+        let details = build_context_contribution(&ui, &state_json("idle", 0.0, 0.0), None);
+        clevis_ui::validate_contribution(&details).unwrap();
+        assert!(find_node(&details, "banana.context.details.panel").is_some());
+        assert!(find_node(&details, "banana.context.thought").is_some());
+        let UiNode::Tabs { tabs, .. } = find_node(&details, "banana.context.tabs").unwrap() else {
+            panic!("context tabs");
+        };
+        assert!(tabs
+            .iter()
+            .any(|tab| tab.id == "banana.context.tab.context" && tab.selected));
     }
 
     #[test]

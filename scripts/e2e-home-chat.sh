@@ -4,7 +4,7 @@
 # Requires Clevis release artifacts under CLEVIS_ROOT, X11 DISPLAY, xdotool and
 # release binaries built from this worktree.
 #
-# Covers: full-bleed two-column home surfaces (sidebar/chat) with
+# Covers: Codex-style three-column home surfaces (sidebar/chat/context) with
 # approved banana.svg + banana.png media, a window-resident draggable Super
 # Banana overlay whose click expands a polished follow-along chat overlay near
 # the banana, real X11 dragging/clamping/keep-out around the Settings orb,
@@ -118,6 +118,7 @@ screenshots = {}
 
 SIDEBAR = "banana.home.sidebar"
 CHAT = "banana.home"
+CONTEXT = "banana.home.context"
 AGENT = "banana.agent"
 
 
@@ -392,6 +393,16 @@ def visible_text(surface):
 
 def payload_text(surface):
     return json.dumps(surface["contribution"], ensure_ascii=False)
+
+
+def tab_selected(surface, tab_id):
+    tabs = find_node(surface, "banana.context.tabs")
+    if tabs is None:
+        return False
+    return any(
+        tab.get("id") == tab_id and tab.get("selected") is True
+        for tab in tabs.get("tabs", [])
+    )
 
 
 def wait_surface(surface_id, predicate, timeout=15, desc="surface condition"):
@@ -730,7 +741,7 @@ try:
     assert info_initial.get("theme") == "black", info_initial
     save_json("renderer-info-initial.json", info_initial)
 
-    print("== home e2e 1: register workspace + normal session and verify two full-bleed columns ==")
+    print("== home e2e 1: register workspace + normal session and verify three columns ==")
     workspace = call(
         "/agent/workspace",
         "workspace_register",
@@ -755,21 +766,19 @@ try:
         desc="sidebar with registered workspace and session",
     )
     chat_surface = require_surface(sync0, CHAT)
+    context_surface = require_surface(sync0, CONTEXT)
     agent_surface = require_surface(sync0, AGENT)
-    assert find_surface(sync0, "banana.home.context") is None, "right context column must be removed"
     assert find_surface(sync0, "banana.panel") is None, "banana.panel should be gone"
 
     for surface, slot in [
         (sidebar, "left"),
         (chat_surface, "center"),
+        (context_surface, "right"),
     ]:
         contribution = surface["contribution"]
         assert contribution["window"] == "home", contribution["surface_id"]
         assert contribution["slot"] == slot, (contribution["surface_id"], contribution["slot"])
-        assert contribution.get("chrome") == "bleed", contribution
-        root = contribution["root"]
-        assert root["type"] == "pane", root.get("type")
-        assert root.get("grow") is True, root
+        assert contribution.get("chrome") == "plain", contribution
         text = visible_text(surface)
         for banned in ["mascot", "pet", "clicks:"]:
             assert banned not in text, (contribution["surface_id"], banned, text[:500])
@@ -805,11 +814,21 @@ try:
     assert settings_row["type"] == "list_row" and settings_row["action"] == "shell.settings.open", settings_row
     assert find_node(sidebar, "banana.sidebar.projects.header")["type"] == "section_header"
     assert find_node(sidebar, "banana.sidebar.ws.0.new")["type"] == "icon_button"
+    tabs = find_node(context_surface, "banana.context.tabs")
+    assert tabs["type"] == "tabs" and len(tabs.get("tabs", [])) == 3, tabs
+    assert [tab["id"] for tab in tabs["tabs"]] == [
+        "banana.context.tab.session",
+        "banana.context.tab.context",
+        "banana.context.tab.tools",
+    ]
+    assert tabs["tabs"][0].get("selected") is True
+    assert "UI tools only" not in payload_text(context_surface)
+    assert "UI actions" in payload_text(context_surface)
     assert node_field(chat_surface, "banana.chat.preset") == "normal"
     assert "Release checklist" in payload_text(chat_surface)
     assert "banana.agent.input" not in payload_text(chat_surface), "banana floating input leaked into center"
-    assert "UI tools only" not in payload_text(chat_surface)
-    assert "UI actions" in payload_text(chat_surface)
+    assert "banana-singleton" in payload_text(context_surface)
+    assert "Super Banana" in payload_text(context_surface)
 
     agent_root = agent_surface["contribution"]["root"]
     assert agent_root["type"] == "column" and agent_root["id"] == "banana.agent.root", agent_root
@@ -839,10 +858,11 @@ try:
         and any(x.get("id") == "ws-demo-s1" for x in s.get("sessions", [])),
         desc="published status with normal active session and collapsed banana",
     )
-    assert sorted(initial_status.get("surfaces", [])) == sorted([SIDEBAR, CHAT, AGENT])
+    assert sorted(initial_status.get("surfaces", [])) == sorted([SIDEBAR, CHAT, CONTEXT, AGENT])
     save_json("status-initial.json", initial_status)
     save_json("surface-sidebar-initial.json", sidebar)
     save_json("surface-home-initial.json", chat_surface)
+    save_json("surface-context-initial.json", context_surface)
     save_json("surface-agent-initial.json", agent_surface)
 
     elements_initial = wait_elements(
@@ -891,10 +911,38 @@ try:
         win_h,
     )
     print(
-        f"home initial: two full-bleed columns; banana pixels={stats_initial['yellow_banana_pixels']} "
+        f"home initial: three columns; banana pixels={stats_initial['yellow_banana_pixels']} "
         f"bbox={bbox_initial} center_window=({initial_center[0]:.0f},{initial_center[1]:.0f}) "
         f"corner={corner_sum} accent_px={accent_pixels}"
     )
+
+    print("== home e2e 1b: context tabs switch with real renderer clicks ==")
+    wait_surface_synced(CONTEXT, "banana.context.tab.session")
+    click_node("banana.context.tab.tools")
+    wait_surface(
+        CONTEXT,
+        lambda s: find_node(s, "banana.context.tools.panel") is not None
+        and tab_selected(s, "banana.context.tab.tools"),
+        desc="context tools tab selected",
+    )
+    wait_surface_synced(CONTEXT, "banana.context.tab.tools")
+    click_node("banana.context.tab.context")
+    wait_surface(
+        CONTEXT,
+        lambda s: find_node(s, "banana.context.details.panel") is not None
+        and tab_selected(s, "banana.context.tab.context"),
+        desc="context runtime tab selected",
+    )
+    wait_surface_synced(CONTEXT, "banana.context.tab.context")
+    click_node("banana.context.tab.session")
+    wait_surface(
+        CONTEXT,
+        lambda s: find_node(s, "banana.context.session.panel") is not None
+        and tab_selected(s, "banana.context.tab.session"),
+        desc="context session tab restored",
+    )
+    wait_surface_synced(CONTEXT, "banana.context.tab.session")
+    print("context tabs: Session/Context/Tools switch via real renderer clicks")
 
     print("== home e2e 2: normal session center composer with real keyboard + Send ==")
     wait_elements(
@@ -1264,7 +1312,7 @@ try:
     home_like = [
         element
         for element in settings_elements
-        if element.get("surface_id") in {SIDEBAR, CHAT, AGENT}
+        if element.get("surface_id") in {SIDEBAR, CHAT, CONTEXT, AGENT}
         or str(element.get("node_id", "")).startswith("banana.")
         or "super banana" in str(element.get("label", "")).lower()
     ]
@@ -1486,7 +1534,7 @@ try:
     restart_banana_like = [
         element
         for element in restart_settings_elements
-        if element.get("surface_id") in {SIDEBAR, CHAT, AGENT}
+        if element.get("surface_id") in {SIDEBAR, CHAT, CONTEXT, AGENT}
         or str(element.get("node_id", "")).startswith("banana.")
     ]
     assert restart_banana_like == [], restart_banana_like[:5]

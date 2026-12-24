@@ -59,7 +59,7 @@ unique (`CONFLICT`). Workspace registration stores the directory path string
 only and never accesses or validates the filesystem; session history remains
 isolated per `session_id` in `/agent/context`, so normal sessions start empty
 and never see banana history. The mascot/chat surfaces live inside the current Clevis single
-window (`banana.home.sidebar`/`banana.home` + `banana.agent` overlay on home and `banana.panel` in settings);
+window (`banana.home.sidebar`/`banana.home`/`banana.home.context` + `banana.agent` overlay on home and `banana.panel` in settings);
 no OS-level floating window is implemented, and approved SVG/PNG artwork uses
 the approved `banana.svg`/`banana-512.png` artwork inline through the Clevis UI capability nodes.
 

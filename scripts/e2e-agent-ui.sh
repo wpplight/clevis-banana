@@ -146,7 +146,7 @@ wait_ready
 sleep "$SETTLE"
 
 # Home surfaces are mounted by default; keep the settings page closed so the
-# full-bleed two-column home UI (sidebar/chat + banana overlay) is visible.
+# three-column home UI (sidebar/chat/context + banana overlay) is visible.
 # Register a normal project session so the center composer (banana.input)
 # exists independently of the floating Super Banana overlay.
 "$CLEVIS" call /agent/workspace workspace_register --socket "$SOCK" \
