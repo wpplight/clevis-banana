@@ -9,7 +9,7 @@
 #   CLEVIS_ROOT=/path/to/clevis ./scripts/e2e-settings.sh
 #
 # Artifacts land in ${OUT_DIR:-artifacts/settings-page}:
-#   home-before-gear.png        home canvas with full-bleed two-column Super Banana UI + banana overlay
+#   home-before-gear.png        home canvas with full-bleed two-column Super Banana UI + Banana chat entry (overlay hidden)
 #   settings-clean.png          settings page with NO Banana overlay/input/surface
 #   settings-general.png        General category with theme and accent controls
 #   home-after-close.png        home restored after closing settings
@@ -150,10 +150,11 @@ def load(path):
 
 data = load(sys.argv[1])
 elements = {e.get("node_id"): e for e in data["elements"]}
-for required in ["banana.agent.entry", "banana.input", "banana.send", "banana.sidebar.avatar"]:
+for required in ["banana.sidebar.avatar", "banana.sidebar.banana", "banana.input", "banana.send"]:
     assert required in elements, f"missing {required} in {sorted(elements)}"
 assert not any(str(node).startswith("banana.panel") for node in elements), sorted(elements)
-print("home canvas: two full-bleed columns and banana overlay entry present")
+assert not any(str(node).startswith("banana.agent") for node in elements), sorted(elements)
+print("home canvas: two full-bleed columns, direct Banana chat entry present, overlay hidden")
 PY
 
 "$CLEVIS" call /ui/render/r-gpui screenshot --socket "$SOCK" \
@@ -271,8 +272,9 @@ def load(path):
 
 data = load(sys.argv[1])
 nodes = {e.get("node_id"): e for e in data["elements"]}
-for required in ["banana.agent.entry", "banana.input", "banana.sidebar.avatar"]:
+for required in ["banana.input", "banana.send", "banana.sidebar.avatar", "banana.sidebar.banana"]:
     assert required in nodes, f"missing restored {required} in {sorted(nodes)}"
+assert not any(str(node).startswith("banana.agent") for node in nodes), sorted(nodes)
 assert "clevis.general.preview.button" not in nodes, sorted(nodes)
 print("home canvas restored after closing settings")
 PY

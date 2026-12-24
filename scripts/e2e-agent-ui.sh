@@ -146,15 +146,22 @@ wait_ready
 sleep "$SETTLE"
 
 # Home surfaces are mounted by default; keep the settings page closed so the
-# full-bleed two-column home UI (sidebar/chat + banana overlay) is visible.
-# Register a normal project session so the center composer (banana.input)
-# exists independently of the floating Super Banana overlay.
+# full-bleed two-column home UI (sidebar/chat; the banana.agent overlay is
+# hidden this round) is visible. Register a normal project session so the
+# center composer (banana.input) exists.
 "$CLEVIS" call /agent/workspace workspace_register --socket "$SOCK" \
   --payload '{"id":"ws-ui","name":"UI Project","dir_path":"/tmp/ui-project"}' >/dev/null
 "$CLEVIS" call /agent/workspace session_create --socket "$SOCK" \
   --payload '{"workspace_id":"ws-ui","session_id":"ui-s1","name":"UI Session","preset":"normal"}' >/dev/null
 for _ in $(seq 1 150); do
-  if "$CLEVIS" call /ui/render/r-gpui elements --socket "$SOCK" --payload '{}' 2>/dev/null | grep -q '"node_id":"banana.input"'; then
+  if "$CLEVIS" call /ui/render/r-gpui elements --socket "$SOCK" --payload '{}' 2>/dev/null | python3 -c '
+import json, sys
+outer = json.load(sys.stdin)
+payload = outer.get("payload", outer)
+data = json.loads(payload) if isinstance(payload, str) else payload
+nodes = {element.get("node_id") for element in data.get("elements", [])}
+sys.exit(0 if "banana.input" in nodes else 1)
+' 2>/dev/null; then
     break
   fi
   sleep 0.1
@@ -174,13 +181,14 @@ def load_payload(path):
     return value
 data = load_payload(sys.argv[1])
 elements = {element["id"]: element for element in data["elements"]}
-assert "banana.agent.entry" in elements, f"missing banana.agent.entry in {sorted(elements)}"
-assert elements["banana.agent.entry"]["disabled"] is False
-assert elements["banana.agent.entry"].get("bounds") is None
+assert "banana.sidebar.avatar" in elements, f"missing banana.sidebar.avatar in {sorted(elements)}"
+assert not any(str(key).startswith("banana.agent") for key in elements), f"banana overlay must be hidden: {sorted(elements)}"
+assert elements["banana.sidebar.avatar"]["disabled"] is False
+assert elements["banana.sidebar.avatar"].get("bounds") is None
 assert "banana.input" in elements, f"missing banana.input in {sorted(elements)}"
 assert elements["banana.input"]["kind"] == "text_input", elements["banana.input"]
 assert "banana.send" in elements, f"missing banana.send in {sorted(elements)}"
-print(f"snapshot: {len(elements)} elements; banana.agent.entry, banana.input and banana.send present")
+print(f"snapshot: {len(elements)} elements; banana.sidebar.avatar (Banana chat entry), banana.input and banana.send present; banana overlay hidden")
 PY
 
 if "$CLEVIS" call /agent/ui click --socket "$SOCK" \
@@ -206,7 +214,7 @@ if ! grep -q 'ELEMENT_NOT_FOUND' "$OUT_DIR/snapshots/type-text-missing.txt"; the
   exit 1
 fi
 if "$CLEVIS" call /agent/ui type_text --socket "$SOCK" \
-  --payload '{"target":"banana.agent.entry","text":"hello"}' > "$OUT_DIR/snapshots/type-text-non-editable.txt" 2>&1; then
+  --payload '{"target":"banana.sidebar.avatar","text":"hello"}' > "$OUT_DIR/snapshots/type-text-non-editable.txt" 2>&1; then
   echo "type_text into a button unexpectedly succeeded" >&2
   exit 1
 fi
@@ -261,7 +269,7 @@ element_ids = {element["id"] for element in normal["elements"]}
 normal_tools = {tool["name"] for tool in normal["tools"]}
 banana_tools = {tool["name"] for tool in banana["tools"]}
 ui_tools = {"list", "click", "type", "scroll", "drag", "screenshot"}
-assert "banana.agent.entry" in element_ids, sorted(element_ids)
+assert "banana.sidebar.avatar" in element_ids, sorted(element_ids)
 assert normal_tools == ui_tools, sorted(normal_tools)
 assert not any(name.startswith("clevis.") for name in normal_tools), sorted(normal_tools)
 assert banana_tools == ui_tools | {"clevis.discover", "clevis.describe", "clevis.invoke"}, sorted(banana_tools)
@@ -271,7 +279,7 @@ print(f"tools list: normal={len(normal_tools)} UI tools, banana={len(banana_tool
 PY
 
 "$CLEVIS" call /agent/tools execute --socket "$SOCK" \
-  --payload '{"name":"click","arguments":{"target":"banana.agent.entry"},"confirmed":false}' \
+  --payload '{"name":"click","arguments":{"target":"banana.sidebar.avatar"},"confirmed":false}' \
   > "$OUT_DIR/snapshots/tools-click-demo-fly.json"
 python3 - "$OUT_DIR/snapshots/tools-click-demo-fly.json" <<'PY'
 import json, sys
@@ -280,7 +288,7 @@ with open(sys.argv[1], encoding="utf-8") as handle:
 data = json.loads(value["payload"]) if isinstance(value, dict) and "payload" in value else value
 assert data.get("ok") is True, data
 assert data.get("output", {}).get("clicked") is True, data
-print("tools execute: click banana.agent.entry ok")
+print("tools execute: click banana.sidebar.avatar ok")
 PY
 
 if "$CLEVIS" call /agent/tools execute --socket "$SOCK" \
@@ -312,7 +320,7 @@ print(f"tools execute type confirmed: {output}")
 PY
 
 if "$CLEVIS" call /agent/tools execute --socket "$SOCK" \
-  --payload '{"name":"type","arguments":{"target":"banana.agent.entry","text":"hello"},"confirmed":true}' \
+  --payload '{"name":"type","arguments":{"target":"banana.sidebar.avatar","text":"hello"},"confirmed":true}' \
   > "$OUT_DIR/snapshots/tools-type-non-editable.txt" 2>&1; then
   echo "type into a button unexpectedly succeeded" >&2
   exit 1
@@ -325,8 +333,8 @@ fi
 echo "tools execute type confirmed success and non-editable passthrough"
 
 for spec in \
-  'scroll|{"name":"scroll","arguments":{"target":"banana.agent.entry","delta":{"x":0,"y":120,"width":0,"height":0}},"confirmed":false}' \
-  'drag|{"name":"drag","arguments":{"target":"banana.agent.entry","to":{"x":10,"y":20,"width":0,"height":0}},"confirmed":false}'; do
+  'scroll|{"name":"scroll","arguments":{"target":"banana.sidebar.avatar","delta":{"x":0,"y":120,"width":0,"height":0}},"confirmed":false}' \
+  'drag|{"name":"drag","arguments":{"target":"banana.sidebar.avatar","to":{"x":10,"y":20,"width":0,"height":0}},"confirmed":false}'; do
   tool="${spec%%|*}"
   payload="${spec#*|}"
   if "$CLEVIS" call /agent/tools execute --socket "$SOCK" --payload "$payload" \
@@ -420,8 +428,8 @@ def load_payload(path):
         value = json.load(handle)
     return json.loads(value["payload"]) if isinstance(value, dict) and "payload" in value else value
 status = load_payload(sys.argv[1])
-assert status.get("agent_expanded") is True, status
-assert status.get("active_session_id") == "ui-s1", status
+assert status.get("agent_expanded") is False, status
+assert status.get("active_session_id") == "banana-singleton", status
 assert status.get("chat", {}).get("session_id") == "banana-singleton", status
 assert status.get("chat", {}).get("preset") == "banana", status
 assert status.get("last_error") is None, status
@@ -433,15 +441,15 @@ PY
   sleep 0.1
 done
 if [ "$ready" -ne 1 ]; then
-  echo "Super Banana floating chat did not expand after /agent/ui click" >&2
+  echo "Super Banana direct chat did not open in the main column after /agent/ui click" >&2
   cat "$OUT_DIR/snapshots/banana-after-flight.json" >&2
   exit 1
 else
-  echo "click: /agent/tools -> /agent/ui -> r-gpui expanded Super Banana floating chat beside banana"
+  echo "click: /agent/tools -> /agent/ui -> r-gpui opened Super Banana direct chat in the main column"
 fi
 
 "$CLEVIS" call /agent/ui click --socket "$SOCK" \
-  --payload '{"target":"#remote:agent-banana/banana.home.sidebar:banana.sidebar.banana"}' \
+  --payload '{"target":"#remote:agent-banana/banana.home.sidebar:banana.sidebar.ws.0.session.0"}' \
   > "$OUT_DIR/snapshots/click-cancel.json"
 ready=0
 for _ in $(seq 1 50); do
@@ -465,11 +473,11 @@ PY
   sleep 0.1
 done
 if [ "$ready" -ne 1 ]; then
-  echo "Super Banana floating chat did not toggle via full renderer id selector click" >&2
+  echo "normal project session did not become active via full renderer id selector click" >&2
   cat "$OUT_DIR/snapshots/banana-after-cancel.json" >&2
   exit 1
 else
-  echo "click: full renderer id selector toggled Super Banana floating chat via callback"
+  echo "click: full renderer id selector returned to the normal project session via callback"
 fi
 
 "$CLEVIS" call /agent/ui screenshot --socket "$SOCK" --payload '{}' \
@@ -509,10 +517,10 @@ for event in events:
     assert isinstance(event.get("timestamp_ms"), int) and event["timestamp_ms"] > 0, event
 def has(predicate):
     return any(predicate(event) for event in events)
-assert has(lambda e: e["tool"] == "click" and e["target"] == "banana.agent.entry" and e["outcome"] == "ok" and e["confirmed"] is False and e.get("error_code") is None and "click" in (e.get("result") or "")), events
+assert has(lambda e: e["tool"] == "click" and e["target"] == "banana.sidebar.avatar" and e["outcome"] == "ok" and e["confirmed"] is False and e.get("error_code") is None and "click" in (e.get("result") or "")), events
 assert has(lambda e: e["tool"] == "type" and e["outcome"] == "needs_confirmation" and e["error_code"] == "CONFIRMATION_REQUIRED" and e["confirmed"] is False), events
 assert has(lambda e: e["tool"] == "type" and e["target"] == "banana.input" and e["outcome"] == "ok" and e["error_code"] is None and e["confirmed"] is True and "type into banana.input" in (e.get("result") or "")), events
-assert has(lambda e: e["tool"] == "type" and e["target"] == "banana.agent.entry" and e["outcome"] == "error" and e["error_code"] == "ELEMENT_NOT_EDITABLE" and e["confirmed"] is True), events
+assert has(lambda e: e["tool"] == "type" and e["target"] == "banana.sidebar.avatar" and e["outcome"] == "error" and e["error_code"] == "ELEMENT_NOT_EDITABLE" and e["confirmed"] is True), events
 assert has(lambda e: e["tool"] == "scroll" and e["outcome"] == "error" and e["error_code"] == "UNSUPPORTED"), events
 assert has(lambda e: e["tool"] == "drag" and e["outcome"] == "error" and e["error_code"] == "UNSUPPORTED"), events
 assert has(lambda e: e["tool"] == "screenshot" and e["outcome"] == "ok" and "screenshot" in (e.get("result") or "")), events
@@ -522,7 +530,7 @@ assert has(lambda e: e["tool"] == "clevis.invoke" and e["preset"] == "banana" an
 assert has(lambda e: e["tool"] == "clevis.invoke" and e["preset"] == "banana" and e["outcome"] == "error" and e["error_code"] == "GATEWAY_UNAVAILABLE" and e["confirmed"] is True and e["target"] == "/agent/tools::list"), events
 filtered = load_payload(sys.argv[2])
 assert filtered["total"] == 1 and len(filtered["events"]) == 1, filtered
-assert filtered["events"][0]["tool"] == "click" and filtered["events"][0]["target"] == "banana.agent.entry", filtered
+assert filtered["events"][0]["tool"] == "click" and filtered["events"][0]["target"] == "banana.sidebar.avatar", filtered
 print(f"tools audit: {report['total']} events, caller={events[0]['caller_id']}, confirmation/unsupported/scope records verified")
 PY
 

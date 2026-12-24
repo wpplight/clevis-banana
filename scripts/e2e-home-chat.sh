@@ -796,10 +796,15 @@ try:
     expected_svg = data_uri(os.path.join(ROOT, "assets/banana/banana.svg"), "image/svg+xml")
     avatar = find_node(sidebar, "banana.sidebar.avatar")
     assert avatar["type"] == "image" and avatar["src"] == expected_png, avatar.get("type")
-    assert find_node(sidebar, "banana.sidebar.banana")["action"] == "session.banana"
-    assert find_node(sidebar, "banana.sidebar.banana")["payload"] == {
-        "session_id": "banana-singleton"
-    }
+    banana_entry = find_node(sidebar, "banana.sidebar.banana")
+    assert banana_entry["action"] == "session.banana"
+    assert banana_entry["payload"] == {"session_id": "banana-singleton"}
+    assert banana_entry["title"] == "Banana chat", banana_entry
+    assert banana_entry["subtitle"] == "Direct Super Banana session", banana_entry
+    sidebar_visible = visible_text(sidebar).lower()
+    for stale in ["drag the banana", "esc closes", "floating chat", "floating banana"]:
+        assert stale not in sidebar_visible, f"stale sidebar copy: {stale}"
+    assert find_node(sidebar, "banana.sidebar.footer") is None, "stale banana drag footer must be removed"
     assert find_node(sidebar, "banana.sidebar.ws.0.session.0")["payload"] == {
         "session_id": "ws-demo-s1"
     }
@@ -826,7 +831,6 @@ try:
     scroll_ids = {node.get("id") for node in walk_nodes(sidebar_scroll)}
     assert "banana.sidebar.ws.0.session.0" in scroll_ids
     assert "banana.sidebar.settings" not in scroll_ids
-    assert "banana.sidebar.footer" not in scroll_ids
     chat_children = chat_surface["contribution"]["root"].get("children", [])
     assert chat_children and chat_children[-1].get("id") == "banana.composer", chat_children[-1]
     settings_row = find_node(sidebar, "banana.sidebar.settings")
@@ -946,6 +950,64 @@ try:
     save_json("surface-chat-normal-done.json", chat_normal_done)
     time.sleep(0.25)
     image_after_normal, _ = screenshot("02-normal-chat.png")
+
+    print("== home e2e 2b: Banana chat sidebar entry opens the direct banana-singleton chat ==")
+    click_element(SIDEBAR, "banana.sidebar.banana")
+    wait_status(
+        lambda s: s.get("active_session_id") == "banana-singleton"
+        and (s.get("active_chat") or {}).get("session_id") == "banana-singleton"
+        and (s.get("active_chat") or {}).get("preset") == "banana",
+        desc="banana direct chat selected in the main column",
+    )
+    _, banana_chat_surface = wait_surface(
+        CHAT,
+        lambda s: node_field(s, "banana.chat.title") == "Super Banana"
+        and node_field(s, "banana.chat.preset") == "banana"
+        and node_field(s, "banana.chat.scope") == "Full Clevis control"
+        and find_node(s, "banana.input") is not None,
+        desc="main chat column shows the Super Banana direct session",
+    )
+    save_json("surface-chat-banana-direct.json", banana_chat_surface)
+    wait_elements(
+        lambda elements: element_for(elements, CHAT, "banana.input") is not None,
+        desc="banana direct composer ready",
+    )
+    x_type("hello banana direct")
+    wait_elements(
+        lambda elements: element_for(elements, CHAT, "banana.input") is not None
+        and element_for(elements, CHAT, "banana.input").get("value") == "hello banana direct",
+        desc="banana direct composer received real keyboard input",
+    )
+    click_element(CHAT, "banana.send")
+    banana_direct_done = wait_active_chat(
+        lambda current, chat: current.get("active_session_id") == "banana-singleton"
+        and chat.get("session_id") == "banana-singleton"
+        and chat.get("preset") == "banana"
+        and chat.get("status") == "completed"
+        and any(m.get("role") == "user" and m.get("text") == "hello banana direct" for m in chat.get("messages", []))
+        and any(m.get("role") == "assistant" and m.get("text") == "mock: completed" for m in chat.get("messages", [])),
+        desc="banana direct chat Send completion",
+    )
+    direct_history = call("/agent/context", "history", {"session_id": "banana-singleton"})["entries"]
+    assert any(e["content"] == "hello banana direct" for e in direct_history), direct_history
+    normal_history_after = call("/agent/context", "history", {"session_id": "ws-demo-s1"})["entries"]
+    assert all(e["content"] != "hello banana direct" for e in normal_history_after), normal_history_after
+    save_json("status-banana-direct-done.json", banana_direct_done)
+    save_json("history-banana-direct.json", direct_history)
+    time.sleep(0.25)
+    screenshot("02b-banana-direct-chat.png")
+    click_element(SIDEBAR, "banana.sidebar.ws.0.session.0")
+    wait_status(
+        lambda s: s.get("active_session_id") == "ws-demo-s1"
+        and (s.get("active_chat") or {}).get("preset") == "normal",
+        desc="normal project session restored after banana direct chat",
+    )
+    wait_surface(
+        CHAT,
+        lambda s: node_field(s, "banana.chat.preset") == "normal"
+        and "Release checklist" in payload_text(s),
+        desc="normal project session chat restored",
+    )
 
     print("== home e2e 3: settings page opened from the gear orb is clean")
     # The gear at (44, win_h-44) must stay clickable with real X11 input.

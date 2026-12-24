@@ -177,14 +177,14 @@ pub(super) fn build_sidebar_contribution(
         .unwrap_or_else(|| "ready".into());
     children.push(UiNode::ListItem {
         id: "banana.sidebar.banana".into(),
-        title: "Floating chat".into(),
-        subtitle: Some("Full Clevis control".into()),
+        title: "Banana chat".into(),
+        subtitle: Some("Direct Super Banana session".into()),
         badge: Some(truncate_bytes(display_status(&banana_status), 24)),
         badge_tone: tone_for_chat_status(&banana_status),
         icon: Some(UiIcon::Sparkle),
         action: "session.banana".into(),
         payload: Some(json!({"session_id": BANANA_SINGLETON_SESSION_ID})),
-        selected: ui.agent_expanded,
+        selected: ui.active_session_id == BANANA_SINGLETON_SESSION_ID,
         disabled: false,
         depth: None,
     });
@@ -350,11 +350,6 @@ pub(super) fn build_sidebar_contribution(
         disabled: false,
         depth: None,
     });
-    children.push(UiNode::Text {
-        id: "banana.sidebar.footer".into(),
-        text: "Drag the banana to move it. Click to chat; Esc closes.".into(),
-        style: UiTextStyle::Small,
-    });
     // Full-bleed pane: no card background or border, so the column melts into
     // the window. padding_bottom keeps the footer clear of the Settings orb.
     let root = UiNode::Pane {
@@ -378,15 +373,28 @@ pub(super) fn build_sidebar_contribution(
 pub(super) fn build_chat_contribution(ui: &UiState, bridge_error: Option<&str>) -> UiContribution {
     let active = ui.active_session_id.clone();
     let has_active = !active.is_empty();
-    let (workspace_id, _session_name, _preset) = session_info(ui, &active);
+    let (workspace_id, _session_name, preset) = session_info(ui, &active);
+    let is_banana_direct = active == BANANA_SINGLETON_SESSION_ID;
     let chat = ui
         .chats
         .get(&active)
         .cloned()
         .unwrap_or_else(ChatState::default);
-    let title = session_display_name(ui, &active);
-    let workspace_label =
-        workspace_name(ui, workspace_id.as_deref()).unwrap_or_else(|| "Project workspace".into());
+    let title = if is_banana_direct {
+        "Super Banana".to_string()
+    } else {
+        session_display_name(ui, &active)
+    };
+    let workspace_label = if is_banana_direct {
+        "Super Banana".to_string()
+    } else {
+        workspace_name(ui, workspace_id.as_deref()).unwrap_or_else(|| "Project workspace".into())
+    };
+    let subtitle = if is_banana_direct {
+        "Direct session · full Clevis control".to_string()
+    } else {
+        format!("{workspace_label} · Project session")
+    };
 
     let mut children = Vec::new();
     if has_active {
@@ -396,7 +404,11 @@ pub(super) fn build_chat_contribution(ui: &UiState, bridge_error: Option<&str>) 
                 src: None,
                 initials: Some(initials_for(&workspace_label)),
                 size: Some(32),
-                tone: UiTone::Info,
+                tone: if is_banana_direct {
+                    UiTone::Warning
+                } else {
+                    UiTone::Info
+                },
                 status: Some(tone_for_chat_status(&chat.status)),
                 action: None,
                 payload: None,
@@ -412,7 +424,7 @@ pub(super) fn build_chat_contribution(ui: &UiState, bridge_error: Option<&str>) 
                     },
                     UiNode::Text {
                         id: "banana.chat.subtitle".into(),
-                        text: format!("{workspace_label} · Project session"),
+                        text: subtitle,
                         style: UiTextStyle::Muted,
                     },
                 ],
@@ -424,8 +436,12 @@ pub(super) fn build_chat_contribution(ui: &UiState, bridge_error: Option<&str>) 
             },
             UiNode::Badge {
                 id: "banana.chat.preset".into(),
-                text: "normal".into(),
-                tone: UiTone::Neutral,
+                text: preset.as_str().into(),
+                tone: if is_banana_direct {
+                    UiTone::Warning
+                } else {
+                    UiTone::Neutral
+                },
             },
             UiNode::Badge {
                 id: "banana.chat.status".into(),
@@ -461,8 +477,16 @@ pub(super) fn build_chat_contribution(ui: &UiState, bridge_error: Option<&str>) 
             children: vec![
                 UiNode::Badge {
                     id: "banana.chat.scope".into(),
-                    text: "UI actions".into(),
-                    tone: UiTone::Info,
+                    text: if is_banana_direct {
+                        "Full Clevis control".into()
+                    } else {
+                        "UI actions".into()
+                    },
+                    tone: if is_banana_direct {
+                        UiTone::Warning
+                    } else {
+                        UiTone::Info
+                    },
                 },
                 UiNode::Spacer {
                     id: "banana.chat.scope.spacer".into(),
@@ -567,7 +591,7 @@ pub(super) fn build_chat_contribution(ui: &UiState, bridge_error: Option<&str>) 
                 icon: Some(UiIcon::Chat),
                 title: "Start a conversation".into(),
                 description: Some(
-                    "Ask for a change in this project session. Super Banana is always available from the floating banana."
+                    "Ask for a change in this project session. Super Banana is available from the Banana chat entry in the sidebar."
                         .into(),
                 ),
                 action_label: None,
@@ -712,7 +736,7 @@ pub(super) fn build_chat_contribution(ui: &UiState, bridge_error: Option<&str>) 
             icon: Some(UiIcon::FolderOpen),
             title: "No project session selected".into(),
             description: Some(
-                "Choose a project session in the sidebar or create a new chat. Super Banana is available from the floating banana at any time."
+                "Choose a project session in the sidebar or create a new chat. Super Banana is available from the Banana chat entry in the sidebar at any time."
                     .into(),
             ),
             action_label: None,

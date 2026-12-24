@@ -254,68 +254,72 @@ def wait_renderer_ready():
 def open_banana_chat():
     call("/ui/render/r-gpui", "activate", {})
     time.sleep(0.3)
-    # Wait for the active plugin generation to publish its own surface before
-    # sending actions (a retiring generation can still hold the bridge token).
-    published_deadline = time.time() + 10
-    while time.time() < published_deadline:
-        try:
-            if status().get("published") is True:
-                break
-        except AssertionError:
-            pass
-        time.sleep(0.05)
     deadline = time.time() + 12
     last = None
-    last_action_at = 0.0
+    last_action = 0.0
     while time.time() < deadline:
         try:
-            sync = call("/ui/bridge", "sync", {})
+            current = status()
         except AssertionError as error:
             last = str(error)
-            time.sleep(0.1)
+            time.sleep(0.05)
             continue
-        surface = None
-        for candidate in sync.get("surfaces", []):
-            contribution = candidate.get("contribution") or {}
-            if (
-                candidate.get("owner") == "agent-banana"
-                and contribution.get("surface_id") == "banana.agent"
-            ):
-                surface = candidate
-                break
-        if surface is not None:
-            has_input = any(
-                node.get("id") == "banana.agent.input"
-                for node in walk_nodes(surface["contribution"]["root"])
-            )
-            if has_input:
-                time.sleep(0.3)
-                return
-            if time.time() - last_action_at > 2.0:
-                payload = {
-                    "bridge_id": sync["bridge_id"],
-                    "owner": "agent-banana",
-                    "surface_id": "banana.agent",
-                    "seq": surface["seq"],
-                    "node_id": "banana.agent.entry",
-                    "action": "session.banana",
-                }
-                result = call_raw("/ui/bridge", "action", payload)
-                last_action_at = time.time()
-                last = (surface.get("seq"), result.returncode, result.stdout[:300], result.stderr[:200])
-                if result.returncode == 0:
-                    time.sleep(0.2)
+        if current.get("published") is True and current.get("active_session_id") == "banana-singleton":
+            try:
+                sync = call("/ui/bridge", "sync", {})
+                surface = next(
+                    (
+                        candidate
+                        for candidate in sync.get("surfaces", [])
+                        if candidate.get("owner") == "agent-banana"
+                        and (candidate.get("contribution") or {}).get("surface_id") == "banana.home"
+                    ),
+                    None,
+                )
+                if surface is not None:
+                    ids = {node.get("id") for node in walk_nodes(surface["contribution"]["root"])}
+                    if "banana.input" in ids and "banana.messages" in ids:
+                        time.sleep(0.3)
+                        return
+            except AssertionError as error:
+                last = str(error)
+        if time.time() - last_action > 0.5:
+            try:
+                sync = call("/ui/bridge", "sync", {})
+                sidebar = next(
+                    (
+                        candidate
+                        for candidate in sync.get("surfaces", [])
+                        if candidate.get("owner") == "agent-banana"
+                        and (candidate.get("contribution") or {}).get("surface_id") == "banana.home.sidebar"
+                    ),
+                    None,
+                )
+                if sidebar is not None:
+                    payload = {
+                        "bridge_id": sync["bridge_id"],
+                        "owner": "agent-banana",
+                        "surface_id": "banana.home.sidebar",
+                        "seq": sidebar["seq"],
+                        "node_id": "banana.sidebar.banana",
+                        "action": "session.banana",
+                    }
+                    result = call_raw("/ui/bridge", "action", payload)
+                    last_action = time.time()
+                    last = (result.returncode, result.stdout[:300], result.stderr[:200])
+            except AssertionError as error:
+                last = str(error)
         time.sleep(0.05)
-    raise AssertionError(f"banana overlay never expanded; last={last}; see {LOG}")
+    raise AssertionError(f"banana direct chat never opened; last={last}; see {LOG}")
 
 
 def bridge_state():
     sync = call("/ui/bridge", "sync", {})
     for surface in sync.get("surfaces", []):
         contribution = surface.get("contribution") or {}
-        if surface.get("owner") == "agent-banana" and contribution.get("surface_id") == "banana.agent":
+        if surface.get("owner") == "agent-banana" and contribution.get("surface_id") == "banana.home":
             return sync, surface
-    raise AssertionError(f"banana.agent surface missing: {sync}")
+    raise AssertionError(f"banana.home surface missing: {sync}")
 
 
 def wait_surface(predicate, timeout=10, desc="surface condition"):
@@ -343,7 +347,7 @@ def bridge_action(node_id, action, value=None, include_value=False):
     payload = {
         "bridge_id": sync["bridge_id"],
         "owner": "agent-banana",
-        "surface_id": "banana.agent",
+        "surface_id": "banana.home",
         "seq": surface["seq"],
         "node_id": node_id,
         "action": action,
@@ -357,13 +361,13 @@ def status():
     return call("/ui/agent-banana", "status", {})
 
 
-def wait_normal_active(timeout=10):
+def wait_banana_active(timeout=10):
     deadline = time.time() + timeout
     last = None
     while time.time() < deadline:
         current = status()
         last = current
-        if current.get("active_session_id") == "ws-demo-s1":
+        if current.get("active_session_id") == "banana-singleton":
             try:
                 elements = r_gpui_elements()
             except AssertionError:
@@ -375,7 +379,7 @@ def wait_normal_active(timeout=10):
             ):
                 return current
         time.sleep(0.05)
-    raise AssertionError(f"normal session never became active; last={json.dumps(last, default=str)[:1500]}")
+    raise AssertionError(f"banana direct chat never became active; last={json.dumps(last, default=str)[:1500]}")
 
 
 def wait_chat(predicate, timeout=12, desc="chat condition"):
@@ -419,7 +423,7 @@ def r_gpui_elements():
     return call("/ui/render/r-gpui", "elements", {})
 
 
-def gpui_input_value(elements, node_id="banana.agent.input"):
+def gpui_input_value(elements, node_id="banana.input"):
     for element in elements.get("elements", []):
         if element.get("node_id") == node_id:
             return element.get("value")
@@ -524,20 +528,20 @@ try:
 
     print("workspace registry: register/list/get, normal sessions, preset boundaries and singleton ok")
 
-    wait_normal_active()
+    wait_banana_active()
     print("== workspace e2e 2: chat submit via UI callback -> runtime -> context ==")
     _, surface = wait_surface(
-        lambda s: find_node(s, "banana.agent.input") is not None,
+        lambda s: find_node(s, "banana.input") is not None,
         desc="initial banana panel with text input",
     )
-    input_node = find_node(surface, "banana.agent.input")
+    input_node = find_node(surface, "banana.input")
     assert input_node["type"] == "text_input", input_node
-    assert input_node["action"] == "agent.send", input_node
+    assert input_node["action"] == "chat.send", input_node
     deadline = time.time() + 5
     raw = None
     while time.time() < deadline:
         raw = r_gpui_elements()
-        element = next((e for e in raw["elements"] if e.get("node_id") == "banana.agent.input"), None)
+        element = next((e for e in raw["elements"] if e.get("node_id") == "banana.input"), None)
         if element is not None:
             break
         time.sleep(0.05)
@@ -545,7 +549,7 @@ try:
     assert element.get("kind") == "text_input", element
     save_json("elements-initial.json", raw)
 
-    submit1 = bridge_action("banana.agent.input", "agent.send", "hello from chat", include_value=True)
+    submit1 = bridge_action("banana.input", "chat.send", "hello from chat", include_value=True)
     assert submit1["result"] == {"submitted": True}, submit1
     done1 = wait_chat(
         lambda _s, c: c.get("status") == "completed" and c.get("error") is None and c.get("pending_confirmation") == [],
@@ -573,16 +577,16 @@ try:
         lambda s: "hello from chat" in payload_text(s) and "mock: completed" in payload_text(s),
         desc="surface showing first chat messages",
     )
-    panel_input = find_node(surface_done, "banana.agent.input")
-    assert panel_input is not None and panel_input.get("value") == "", panel_input
-    assert find_node(surface_done, "banana.agent.status")["text"] == "Completed"
+    panel_input = find_node(surface_done, "banana.input")
+    assert panel_input is not None and panel_input.get("value") in ("", None), panel_input
+    assert find_node(surface_done, "banana.chat.status")["text"] == "Completed"
     save_json("status-after-submit.json", done1)
     save_json("history-after-submit.json", entries)
     save_json("surface-after-submit.json", surface_done)
     print("chat submit: mock provider tool loop completed and surface/history updated")
 
     print("== workspace e2e 3: CONFIRMATION_REQUIRED pause -> confirm -> resume ==")
-    submit2 = bridge_action("banana.agent.input", "agent.send", "type hello", include_value=True)
+    submit2 = bridge_action("banana.input", "chat.send", "type hello", include_value=True)
     assert submit2["result"] == {"submitted": True}
     paused = wait_chat(
         lambda _s, c: c.get("status") == "awaiting_confirmation" and len(c.get("pending_confirmation") or []) == 1,
@@ -597,11 +601,11 @@ try:
     assert entries[-1]["role"] == "assistant" and entries[-1].get("tool_calls"), entries[-1]
     assert [e["role"] for e in entries].count("tool") == 1, entries
     _, surface_paused = wait_surface(
-        lambda s: find_node(s, "banana.agent.confirm") is not None
-        and find_node(s, "banana.agent.cancel") is not None,
+        lambda s: find_node(s, "banana.chat.confirm") is not None
+        and find_node(s, "banana.chat.cancel") is not None,
         desc="confirm/cancel controls on paused panel",
     )
-    assert find_node(surface_paused, "banana.agent.status")["text"] == "Needs approval", surface_paused
+    assert find_node(surface_paused, "banana.chat.status")["text"] == "Needs approval", surface_paused
     save_json("status-awaiting-confirmation.json", paused)
     save_json("surface-awaiting-confirmation.json", surface_paused)
     # Wait until GPUI has synced the paused surface (confirm button visible)
@@ -610,14 +614,14 @@ try:
     synced_paused = False
     while time.time() < deadline:
         raw_now = r_gpui_elements()
-        has_confirm = any(e.get("node_id") == "banana.agent.confirm" for e in raw_now.get("elements", []))
+        has_confirm = any(e.get("node_id") == "banana.chat.confirm" for e in raw_now.get("elements", []))
         if has_confirm and gpui_input_value(raw_now) in ("", None):
             synced_paused = True
             break
         time.sleep(0.05)
-    assert synced_paused, "r-gpui never exposed banana.agent.confirm and cleared input"
+    assert synced_paused, "r-gpui never exposed banana.chat.confirm and cleared input"
     save_json("elements-awaiting-confirmation.json", raw_now)
-    confirm = bridge_action("banana.agent.confirm", "agent.confirm")
+    confirm = bridge_action("banana.chat.confirm", "chat.confirm")
     assert confirm["result"] == {"confirming": True}, confirm
     resumed = wait_chat(
         lambda _s, c: c.get("status") == "completed" and c.get("error") is None and c.get("pending_confirmation") == [],
@@ -669,17 +673,17 @@ try:
     print("confirmation: paused without auto-confirm, confirm resumed through real /agent/ui type_text, r-gpui value updated")
 
     print("== workspace e2e 4: cancel pending confirmation -> resume conversation ==")
-    submit3 = bridge_action("banana.agent.input", "agent.send", "type again", include_value=True)
+    submit3 = bridge_action("banana.input", "chat.send", "type again", include_value=True)
     assert submit3["result"] == {"submitted": True}
     wait_chat(
         lambda _s, c: c.get("status") == "awaiting_confirmation" and len(c.get("pending_confirmation") or []) == 1,
         desc="second confirmation pause",
     )
     _, surface_paused2 = wait_surface(
-        lambda s: find_node(s, "banana.agent.cancel") is not None,
+        lambda s: find_node(s, "banana.chat.cancel") is not None,
         desc="cancel control on second pause",
     )
-    cancel = bridge_action("banana.agent.cancel", "agent.cancel")
+    cancel = bridge_action("banana.chat.cancel", "chat.cancel")
     assert cancel["result"] == {"cancelling": True}, cancel
     cancelled = wait_chat(
         lambda _s, c: c.get("status") == "cancelled" and c.get("pending_confirmation") == [],
@@ -693,17 +697,17 @@ try:
     cancelled_error = json.loads(last["content"])["error"]
     assert cancelled_error["code"] == "CONFIRMATION_CANCELLED", cancelled_error
     _, surface_cancelled = wait_surface(
-        lambda s: find_node(s, "banana.agent.confirm") is None
-        and find_node(s, "banana.agent.cancel") is None
-        and find_node(s, "banana.agent.status")["text"] == "Stopped",
+        lambda s: find_node(s, "banana.chat.confirm") is None
+        and find_node(s, "banana.chat.cancel") is None
+        and find_node(s, "banana.chat.status")["text"] == "Stopped",
         desc="cancelled panel without confirm controls",
     )
-    assert find_node(surface_cancelled, "banana.agent.input") is not None, surface_cancelled
+    assert find_node(surface_cancelled, "banana.input") is not None, surface_cancelled
     save_json("status-after-cancel.json", cancelled)
     save_json("surface-after-cancel.json", surface_cancelled)
     save_json("history-after-cancel.json", entries)
 
-    submit4 = bridge_action("banana.agent.input", "agent.send", "hello after cancel", include_value=True)
+    submit4 = bridge_action("banana.input", "chat.send", "hello after cancel", include_value=True)
     assert submit4["result"] == {"submitted": True}
     after_cancel = wait_chat(
         lambda _s, c: c.get("status") == "completed" and c.get("error") is None and c.get("pending_confirmation") == [],
@@ -738,7 +742,7 @@ try:
     grant("cli", "/ui")
     wait_renderer_ready()
     open_banana_chat()
-    wait_normal_active()
+    wait_banana_active()
     restarted = wait_chat(
         lambda _s, c: c.get("initialized") is True and len(c.get("messages") or []) >= 4,
         desc="history restored after restart",
@@ -762,7 +766,7 @@ try:
         lambda s: "type hello" in payload_text(s) and "hello after cancel" in payload_text(s),
         desc="surface history restored after restart",
     )
-    assert find_node(surface_restarted, "banana.agent.input") is not None
+    assert find_node(surface_restarted, "banana.input") is not None
     save_json("status-after-restart.json", restarted)
     save_json("surface-after-restart.json", surface_restarted)
     save_json("history-after-restart.json", entries)
@@ -773,7 +777,7 @@ try:
     print("restart: workspace/sessions/singleton and Banana chat history restored from /common/storage and /agent/context")
 
     print("== workspace e2e 6: awaiting confirmation is restored across host restart ==")
-    submit_pending = bridge_action("banana.agent.input", "agent.send", "type after restart", include_value=True)
+    submit_pending = bridge_action("banana.input", "chat.send", "type after restart", include_value=True)
     assert submit_pending["result"] == {"submitted": True}, submit_pending
     pending_before = wait_chat(
         lambda _s, c: c.get("status") == "awaiting_confirmation" and len(c.get("pending_confirmation") or []) == 1,
@@ -787,7 +791,7 @@ try:
     grant("cli", "/ui")
     wait_renderer_ready()
     open_banana_chat()
-    wait_normal_active()
+    wait_banana_active()
     pending_after = wait_chat(
         lambda _s, c: c.get("initialized") is True
         and c.get("status") == "awaiting_confirmation"
@@ -799,13 +803,13 @@ try:
     assert restored_pending["arguments"] == {"target": "banana.input", "text": "hello from Banana"}, restored_pending
     assert pending_after["chat"]["error"]["code"] == "CONFIRMATION_REQUIRED", pending_after["chat"]
     _, surface_pending_after = wait_surface(
-        lambda s: find_node(s, "banana.agent.confirm") is not None
-        and find_node(s, "banana.agent.cancel") is not None,
+        lambda s: find_node(s, "banana.chat.confirm") is not None
+        and find_node(s, "banana.chat.cancel") is not None,
         desc="confirm controls restored after restart",
     )
     save_json("status-pending-after-restart.json", pending_after)
     save_json("surface-pending-after-restart.json", surface_pending_after)
-    confirm_after = bridge_action("banana.agent.confirm", "agent.confirm")
+    confirm_after = bridge_action("banana.chat.confirm", "chat.confirm")
     assert confirm_after["result"] == {"confirming": True}, confirm_after
     done_after = wait_chat(
         lambda _s, c: c.get("status") == "completed" and c.get("error") is None and c.get("pending_confirmation") == [],

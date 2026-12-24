@@ -548,24 +548,27 @@ try:
         initial = banana_status()
     assert initial.get("chat", {}).get("status") == "ready", initial.get("chat")
     wait_surface(
-        "banana.agent",
-        lambda s: find_node(s, "banana.agent.entry") is not None,
-        desc="home ready banana overlay",
+        "banana.home.sidebar",
+        lambda s: find_node(s, "banana.sidebar.banana") is not None
+        and find_node(s, "banana.agent.entry") is None,
+        desc="home sidebar with Banana chat entry and hidden overlay",
     )
-    bridge_action("banana.agent", "banana.agent.entry", "session.banana")
+    bridge_action("banana.home.sidebar", "banana.sidebar.banana", "session.banana")
     wait_surface(
-        "banana.agent",
-        lambda s: find_node(s, "banana.agent.input") is not None,
-        desc="floating banana chat expanded",
+        "banana.home",
+        lambda s: find_node(s, "banana.input") is not None
+        and node_field(s, "banana.chat.title") == "Super Banana"
+        and node_field(s, "banana.chat.preset") == "banana",
+        desc="Banana direct chat opened in the main column",
     )
-    wait_element_synced("banana.agent", "banana.agent.input")
+    wait_element_synced("banana.home", "banana.input")
 
     goal = (
         "You must call the list tool exactly once to inspect the visible Clevis UI elements, "
         "then answer in one short sentence stating how many elements it returned and naming one "
         "element id. Do not call any other tool."
     )
-    submit = bridge_action("banana.agent", "banana.agent.input", "agent.send", goal, True)
+    submit = bridge_action("banana.home", "banana.input", "chat.send", goal, True)
     assert submit["result"] == {"submitted": True}, submit
 
     deadline = time.time() + 150
@@ -658,17 +661,17 @@ try:
     ), events
 
     _, home_surface = wait_surface(
-        "banana.agent",
-        lambda s: node_field(s, "banana.agent.status") == "Completed"
+        "banana.home",
+        lambda s: node_field(s, "banana.chat.status") == "Completed"
         and "You" in payload_text(s)
         and final_answer[:80] in payload_text(s),
-        desc="floating banana surface with real model answer",
+        desc="main Banana chat surface with real model answer",
     )
-    elements = wait_element_synced("banana.agent", "banana.agent.input")
+    elements = wait_element_synced("banana.home", "banana.input")
     input_element = next(
         e
         for e in elements.get("elements", [])
-        if e.get("surface_id") == "banana.agent" and e.get("node_id") == "banana.agent.input"
+        if e.get("surface_id") == "banana.home" and e.get("node_id") == "banana.input"
     )
     assert input_element.get("value") in ("", None), input_element
     screenshot_stats = screenshot_non_black("magpie-home-chat.png")

@@ -581,10 +581,14 @@ fn ensure_chat_initialized(shared: &Shared, session_id: &str) -> Result<(), RpcE
 fn ensure_active_normal_session(shared: &Shared) {
     let candidate = {
         let ui = shared.lock_ui();
+        // Keep an explicitly selected normal session OR the Super Banana
+        // direct chat (banana-singleton) active; otherwise fall back to the
+        // first normal project session.
         let valid = !ui.active_session_id.is_empty()
-            && ui.sessions.iter().any(|session| {
-                session.id == ui.active_session_id && session.preset == AgentPreset::Normal
-            });
+            && (ui.active_session_id == BANANA_SINGLETON_SESSION_ID
+                || ui.sessions.iter().any(|session| {
+                    session.id == ui.active_session_id && session.preset == AgentPreset::Normal
+                }));
         if valid {
             None
         } else {
@@ -1351,9 +1355,26 @@ fn handle_ui_action(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, RpcError
             json!({"cancelling": true})
         }
         (_, "session.banana") => {
-            let expanded = !shared.lock_ui().agent_expanded;
-            open_agent_chat(shared, expanded)?;
-            json!({"expanded": expanded, "session_id": BANANA_SINGLETON_SESSION_ID})
+            // While the floating banana overlay is hidden, the sidebar entry
+            // opens the Super Banana direct chat in the main conversation
+            // column (banana-singleton) instead of toggling the overlay.
+            ensure_singleton(&shared.host)?;
+            ensure_chat_initialized(shared, BANANA_SINGLETON_SESSION_ID)?;
+            let mut ui = shared.lock_ui();
+            if ui.active_session_id != BANANA_SINGLETON_SESSION_ID {
+                ui.active_session_id = BANANA_SINGLETON_SESSION_ID.to_string();
+                let chat = ui
+                    .chats
+                    .entry(BANANA_SINGLETON_SESSION_ID.to_string())
+                    .or_default();
+                chat.input_clear_toggle = !chat.input_clear_toggle;
+                chat.draft.clear();
+            }
+            json!({
+                "session_id": BANANA_SINGLETON_SESSION_ID,
+                "active_session_id": BANANA_SINGLETON_SESSION_ID,
+                "focused": true
+            })
         }
         (_, "agent.open") => {
             open_agent_chat(shared, true)?;
@@ -1780,7 +1801,7 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_lists_projects_and_banana_floating_chat_without_pet_labels() {
+    fn sidebar_lists_projects_and_banana_direct_chat_without_pet_labels() {
         let ui = sample_ui();
         let sidebar = build_sidebar_contribution(&ui, None);
         clevis_ui::validate_contribution(&sidebar).unwrap();
@@ -1798,13 +1819,28 @@ mod tests {
         let rendered = serde_json::to_string(&sidebar).unwrap();
         for needle in [
             "Super Banana",
-            "Floating chat",
+            "Banana chat",
+            "Direct Super Banana session",
             "Demo Project",
             "Release checklist",
             "data:image/png;base64,",
         ] {
             assert!(rendered.contains(needle), "missing {needle}");
         }
+        // The hidden overlay must not leave stale drag/floating guidance.
+        for stale in [
+            "Drag the banana",
+            "Esc closes",
+            "Floating chat",
+            "Full Clevis control",
+        ] {
+            assert!(
+                !rendered.contains(stale),
+                "stale sidebar copy present: {stale}"
+            );
+        }
+        assert!(find_node(&sidebar, "banana.sidebar.footer").is_none());
+        assert!(find_node(&sidebar, "banana.sidebar.banana.error").is_none());
         let UiNode::ListItem { action, .. } = find_node(&sidebar, "banana.sidebar.banana").unwrap()
         else {
             panic!("banana entry");
@@ -1848,6 +1884,41 @@ mod tests {
         assert!(!visible.contains("pet"));
         assert!(!visible.contains("mascot"));
         assert!(!visible.contains("clicks"));
+        assert!(!visible.contains("drag the banana"));
+        assert!(!visible.contains("floating"));
+    }
+
+    #[test]
+    fn banana_direct_chat_is_served_in_the_main_conversation_column() {
+        let mut ui = sample_ui();
+        ui.active_session_id = BANANA_SINGLETON_SESSION_ID.into();
+        let chat = build_chat_contribution(&ui, None);
+        clevis_ui::validate_contribution(&chat).unwrap();
+        assert_eq!(chat.slot, UiSlot::Center);
+        let rendered = serde_json::to_string(&chat).unwrap();
+        for needle in [
+            "Super Banana",
+            "Direct session · full Clevis control",
+            "Full Clevis control",
+            "banana.composer",
+            "banana.input",
+            "banana.send",
+        ] {
+            assert!(rendered.contains(needle), "missing {needle}");
+        }
+        assert!(!rendered.contains("floating banana"));
+        let UiNode::Text { text, .. } = find_node(&chat, "banana.chat.title").unwrap() else {
+            panic!("chat title");
+        };
+        assert_eq!(text, "Super Banana");
+        let UiNode::Badge { text, .. } = find_node(&chat, "banana.chat.preset").unwrap() else {
+            panic!("chat preset badge");
+        };
+        assert_eq!(text, "banana");
+        let UiNode::Badge { text, .. } = find_node(&chat, "banana.chat.scope").unwrap() else {
+            panic!("chat scope badge");
+        };
+        assert_eq!(text, "Full Clevis control");
     }
 
     #[test]
