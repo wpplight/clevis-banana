@@ -55,7 +55,7 @@ Dependency flow:
 
 ## Quick start
 
-Prerequisites: Rust 1.100.1 and an existing Clevis CLI. For the new home UI this worktree pins `clevis-plugin-sdk`/`clevis-rpc`/`clevis-ui` to the Clevis `feat-ui-design-system` revision `dacaf329a31fc83e11c53ae457ca5f5657ae302c` (semantic tokens and design-system nodes: `Icon`/`IconButton`/`Avatar`/`SectionHeader`/`ListRow`/`Toolbar`/`Tabs`/`Card`/`CodeBlock`/`ToolCallCard`/`EmptyState`/`Spinner`/`Composer`, dark default palette and `shell.settings.open` shell action).
+Prerequisites: Rust 1.100.1 and an existing Clevis CLI. For the new home UI this worktree pins `clevis-plugin-sdk`/`clevis-rpc`/`clevis-ui` to the Clevis `feat-ui-design-system` revision `217f08dd2b544bd6da0f7db96fe8f9989a3a1406` (semantic tokens and design-system nodes: `Icon`/`IconButton`/`Avatar`/`SectionHeader`/`ListRow`/`Toolbar`/`Tabs`/`Card`/`CodeBlock`/`ToolCallCard`/`EmptyState`/`Spinner`/`Composer`, dark default palette and `shell.settings.open` shell action).
 
 ```bash
 cargo fmt --check
