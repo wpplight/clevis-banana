@@ -368,11 +368,41 @@ def visible_text(surface):
             parts.append(f"{node.get('label', '')} {node.get('value', '')}")
         elif kind == "text_input":
             parts.append(f"{node.get('label') or ''} {node.get('placeholder') or ''}")
+        elif kind == "badge":
+            parts.append(node.get("text", ""))
+        elif kind == "icon_button":
+            parts.append(node.get("label", ""))
+        elif kind == "list_row":
+            parts.append(
+                f"{node.get('title', '')} {node.get('subtitle') or ''} {node.get('trailing') or ''}"
+            )
+        elif kind == "section_header":
+            parts.append(f"{node.get('title', '')} {node.get('trailing') or ''}")
+        elif kind == "card":
+            parts.append(f"{node.get('title') or ''} {node.get('subtitle') or ''}")
+        elif kind == "tool_call_card":
+            parts.append(f"{node.get('name', '')} {node.get('summary', '')}")
+        elif kind == "empty_state":
+            parts.append(f"{node.get('title', '')} {node.get('description') or ''}")
+        elif kind == "composer":
+            parts.append(f"{node.get('model') or ''} {node.get('hint') or ''}")
+        elif kind == "tabs":
+            parts.append(" ".join(tab.get("label", "") for tab in node.get("tabs", [])))
     return "\n".join(parts).lower()
 
 
 def payload_text(surface):
     return json.dumps(surface["contribution"], ensure_ascii=False)
+
+
+def tab_selected(surface, tab_id):
+    tabs = find_node(surface, "banana.context.tabs")
+    if tabs is None:
+        return False
+    return any(
+        tab.get("id") == tab_id and tab.get("selected") is True
+        for tab in tabs.get("tabs", [])
+    )
 
 
 def wait_surface(surface_id, predicate, timeout=15, desc="surface condition"):
@@ -773,7 +803,27 @@ try:
     assert input_node["change_action"] == "chat.draft", input_node
     assert input_node.get("autofocus") is True, input_node
     send_node = find_node(chat_surface, "banana.send")
-    assert send_node["type"] == "button" and send_node["action"] == "chat.send", send_node
+    assert send_node["type"] == "icon_button" and send_node["action"] == "chat.send", send_node
+    assert send_node.get("shape") == "circle" and send_node.get("icon") == "send", send_node
+    composer = find_node(chat_surface, "banana.composer")
+    assert composer["type"] == "composer" and composer.get("model") == "Clevis agent", composer
+    assert find_node(chat_surface, "banana.composer.toolbar")["type"] == "toolbar"
+    assert find_node(chat_surface, "banana.messages.col")["type"] == "column"
+    assert find_node(chat_surface, "banana.chat.status_line") is not None
+    settings_row = find_node(sidebar, "banana.sidebar.settings")
+    assert settings_row["type"] == "list_row" and settings_row["action"] == "shell.settings.open", settings_row
+    assert find_node(sidebar, "banana.sidebar.projects.header")["type"] == "section_header"
+    assert find_node(sidebar, "banana.sidebar.ws.0.new")["type"] == "icon_button"
+    tabs = find_node(context_surface, "banana.context.tabs")
+    assert tabs["type"] == "tabs" and len(tabs.get("tabs", [])) == 3, tabs
+    assert [tab["id"] for tab in tabs["tabs"]] == [
+        "banana.context.tab.session",
+        "banana.context.tab.context",
+        "banana.context.tab.tools",
+    ]
+    assert tabs["tabs"][0].get("selected") is True
+    assert "UI tools only" not in payload_text(context_surface)
+    assert "UI actions" in payload_text(context_surface)
     assert node_field(chat_surface, "banana.chat.preset") == "normal"
     assert "Release checklist" in payload_text(chat_surface)
     assert "banana.agent.input" not in payload_text(chat_surface), "banana floating input leaked into center"
@@ -844,6 +894,15 @@ try:
     assert stats_initial["non_black"] > 20000, stats_initial
     assert stats_initial["yellow_banana_pixels"] > 600, stats_initial
     assert stats_initial["magenta_pixels"] <= 5, stats_initial
+    corner_sum = sum(image_initial.getpixel((2, 2)))
+    accent_pixels = sum(
+        1
+        for r, g, b in image_initial.getdata()
+        if abs(r - 0x8E) <= 20 and abs(g - 0xA2) <= 20 and abs(b - 0xFF) <= 20
+    )
+    assert corner_sum < 90, f"home canvas should be dark: corner={corner_sum}"
+    assert stats_initial["mean_luma"] < 90, stats_initial
+    assert accent_pixels > 150, f"home should show blue accent pixels: {accent_pixels}"
     bbox_initial = banana_bbox(image_initial)
     initial_center = to_window(
         (bbox_initial["center_x"], bbox_initial["center_y"]),
@@ -853,8 +912,37 @@ try:
     )
     print(
         f"home initial: three columns; banana pixels={stats_initial['yellow_banana_pixels']} "
-        f"bbox={bbox_initial} center_window=({initial_center[0]:.0f},{initial_center[1]:.0f})"
+        f"bbox={bbox_initial} center_window=({initial_center[0]:.0f},{initial_center[1]:.0f}) "
+        f"corner={corner_sum} accent_px={accent_pixels}"
     )
+
+    print("== home e2e 1b: context tabs switch with real renderer clicks ==")
+    wait_surface_synced(CONTEXT, "banana.context.tab.session")
+    click_node("banana.context.tab.tools")
+    wait_surface(
+        CONTEXT,
+        lambda s: find_node(s, "banana.context.tools.panel") is not None
+        and tab_selected(s, "banana.context.tab.tools"),
+        desc="context tools tab selected",
+    )
+    wait_surface_synced(CONTEXT, "banana.context.tab.tools")
+    click_node("banana.context.tab.context")
+    wait_surface(
+        CONTEXT,
+        lambda s: find_node(s, "banana.context.details.panel") is not None
+        and tab_selected(s, "banana.context.tab.context"),
+        desc="context runtime tab selected",
+    )
+    wait_surface_synced(CONTEXT, "banana.context.tab.context")
+    click_node("banana.context.tab.session")
+    wait_surface(
+        CONTEXT,
+        lambda s: find_node(s, "banana.context.session.panel") is not None
+        and tab_selected(s, "banana.context.tab.session"),
+        desc="context session tab restored",
+    )
+    wait_surface_synced(CONTEXT, "banana.context.tab.session")
+    print("context tabs: Session/Context/Tools switch via real renderer clicks")
 
     print("== home e2e 2: normal session center composer with real keyboard + Send ==")
     wait_elements(
