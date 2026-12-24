@@ -1,6 +1,7 @@
 #[rustfmt::skip]
 #[path = "generated/rpc/mod.rs"]
 mod rpc;
+mod home_ui;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,8 +19,7 @@ use clevis_plugin_sdk::{export_plugin, HostContext, Plugin};
 use clevis_rpc::{RpcError, RpcRequest};
 use clevis_ui::{
     png_data_uri, svg_data_uri, ActionCallbackRequest, ActionCallbackResponse, PublishRequest,
-    RemoveRequest, UiAlign, UiAnchor, UiAnimation, UiChrome, UiContribution, UiEasing, UiImageFit,
-    UiNode, UiScrollAxis, UiSlot, UiTextStyle, UiTone, UI_PROTOCOL_VERSION,
+    RemoveRequest, UiChrome, UiContribution, UiNode, UiSlot, UiTone, UI_PROTOCOL_VERSION,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -164,6 +164,7 @@ struct ChatState {
     pending_confirmation: Vec<ChatPendingView>,
     error: Option<ChatErrorView>,
     last_answer: Option<String>,
+    last_run_ms: Option<u64>,
     input_clear_toggle: bool,
     draft: String,
 }
@@ -177,6 +178,7 @@ impl Default for ChatState {
             pending_confirmation: Vec::new(),
             error: None,
             last_answer: None,
+            last_run_ms: None,
             input_clear_toggle: false,
             draft: String::new(),
         }
@@ -232,6 +234,7 @@ struct UiState {
     initialized: bool,
     active_session_id: String,
     agent_expanded: bool,
+    context_tab: String,
     chats: HashMap<String, ChatState>,
     workspaces: Vec<WorkspaceView>,
     sessions: Vec<SessionView>,
@@ -244,6 +247,7 @@ impl Default for UiState {
             initialized: false,
             active_session_id: String::new(),
             agent_expanded: false,
+            context_tab: "session".into(),
             chats: HashMap::new(),
             workspaces: Vec::new(),
             sessions: Vec::new(),
@@ -267,6 +271,7 @@ struct Shared {
     bridge_error: Mutex<Option<String>>,
     publish: Mutex<PublishState>,
     action_started: AtomicBool,
+    generation: AtomicU64,
     stop: Arc<AtomicBool>,
 }
 
@@ -691,6 +696,7 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
         }
     }
 
+    let run_started = Instant::now();
     let result: Result<RunResponse, RpcError> = match setup_error {
         Some(error) => Err(error),
         None => call_json(
@@ -700,6 +706,7 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
             &request,
         ),
     };
+    let elapsed_ms = run_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
 
     let history_result = fetch_history(&shared.host, &session_id);
     let mut ui = shared.lock_ui();
@@ -739,6 +746,7 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
                 }
             }
             chat.status = status;
+            chat.last_run_ms = Some(elapsed_ms);
             chat.error = response.error.map(error_view);
             chat.pending_confirmation = pending.unwrap_or_default();
             if let Some(answer) = last_answer {
@@ -749,6 +757,7 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
         }
         Err(error) => {
             chat.status = "error".into();
+            chat.last_run_ms = Some(elapsed_ms);
             chat.error = Some(ChatErrorView {
                 code: error.code,
                 message: error.message,
@@ -907,574 +916,12 @@ fn home_contribution(
     }
 }
 
-fn bubble(id: &str, text: &str, role: &str, max_width: u16) -> UiNode {
-    let is_user = role == "user";
-    UiNode::Panel {
-        id: id.into(),
-        title: None,
-        tone: if is_user { None } else { Some(UiTone::Info) },
-        grow: false,
-        padding: Some(8),
-        max_width: Some(max_width),
-        align: Some(if is_user {
-            UiAlign::End
-        } else {
-            UiAlign::Start
-        }),
-        elevated: false,
-        children: vec![UiNode::Text {
-            id: format!("{id}.text"),
-            text: truncate_bytes(text, MAX_UI_MESSAGE_BYTES),
-            style: UiTextStyle::Body,
-        }],
-    }
-}
-
-fn message_bubbles(
-    messages: &[ChatMessageView],
-    prefix: &str,
-    limit: usize,
-    max_width: u16,
-) -> Vec<UiNode> {
-    let skip = messages.len().saturating_sub(limit);
-    messages
-        .iter()
-        .skip(skip)
-        .enumerate()
-        .map(|(index, message)| {
-            bubble(
-                &format!("{prefix}.{}", index + 1),
-                &message.text,
-                &message.role,
-                max_width,
-            )
-        })
-        .collect()
-}
-
 fn build_sidebar_contribution(ui: &UiState, bridge_error: Option<&str>) -> UiContribution {
-    let mut children = Vec::new();
-    children.push(UiNode::Row {
-        id: "banana.sidebar.header".into(),
-        gap: Some(2),
-        children: vec![
-            UiNode::Image {
-                id: "banana.sidebar.avatar".into(),
-                src: banana_png_uri().into(),
-                alt: Some("Super Banana agent".into()),
-                fit: UiImageFit::Contain,
-                width: Some(40),
-                height: Some(40),
-                action: Some("session.banana".into()),
-                payload: Some(json!({"session_id": BANANA_SINGLETON_SESSION_ID})),
-            },
-            UiNode::Column {
-                id: "banana.sidebar.header_text".into(),
-                gap: Some(0),
-                children: vec![
-                    UiNode::Text {
-                        id: "banana.sidebar.title".into(),
-                        text: "Super Banana".into(),
-                        style: UiTextStyle::Heading,
-                    },
-                    UiNode::Text {
-                        id: "banana.sidebar.subtitle".into(),
-                        text: "Super agent for Clevis".into(),
-                        style: UiTextStyle::Muted,
-                    },
-                ],
-            },
-        ],
-    });
-    let banana_status = ui
-        .chats
-        .get(BANANA_SINGLETON_SESSION_ID)
-        .map(|chat| chat.status.clone())
-        .unwrap_or_else(|| "ready".into());
-    children.push(UiNode::ListItem {
-        id: "banana.sidebar.banana".into(),
-        title: "Floating chat".into(),
-        subtitle: Some("Super Banana · full Clevis control".into()),
-        badge: Some(truncate_bytes(display_status(&banana_status), 24)),
-        badge_tone: tone_for_chat_status(&banana_status),
-        icon: None,
-        action: "session.banana".into(),
-        payload: Some(json!({"session_id": BANANA_SINGLETON_SESSION_ID})),
-        selected: ui.agent_expanded,
-        disabled: false,
-        depth: None,
-    });
-    children.push(UiNode::Divider {
-        id: "banana.sidebar.divider.top".into(),
-    });
-    children.push(UiNode::Row {
-        id: "banana.sidebar.projects.header".into(),
-        gap: Some(2),
-        children: vec![
-            UiNode::Text {
-                id: "banana.sidebar.projects_label".into(),
-                text: "PROJECTS".into(),
-                style: UiTextStyle::Label,
-            },
-            UiNode::Spacer {
-                id: "banana.sidebar.projects.spacer".into(),
-                size: None,
-                grow: true,
-            },
-            UiNode::Text {
-                id: "banana.sidebar.projects.count".into(),
-                text: format!(
-                    "{}",
-                    ui.sessions
-                        .iter()
-                        .filter(|s| s.preset == AgentPreset::Normal)
-                        .count()
-                ),
-                style: UiTextStyle::Small,
-            },
-        ],
-    });
-    if ui.workspaces.is_empty() {
-        children.push(UiNode::Text {
-            id: "banana.sidebar.workspaces_empty".into(),
-            text: "No project workspaces yet.".into(),
-            style: UiTextStyle::Small,
-        });
-    } else {
-        for (workspace_index, workspace) in ui.workspaces.iter().enumerate() {
-            children.push(UiNode::Row {
-                id: format!("banana.sidebar.ws.{}.header", workspace_index),
-                gap: Some(2),
-                children: vec![
-                    UiNode::Text {
-                        id: format!("banana.sidebar.ws.{}.name", workspace_index),
-                        text: truncate_bytes(&workspace.name, 80),
-                        style: UiTextStyle::Strong,
-                    },
-                    UiNode::Spacer {
-                        id: format!("banana.sidebar.ws.{}.spacer", workspace_index),
-                        size: None,
-                        grow: true,
-                    },
-                    UiNode::Button {
-                        id: format!("banana.sidebar.ws.{}.new", workspace_index),
-                        label: "New chat".into(),
-                        action: "session.new".into(),
-                        payload: Some(json!({"workspace_id": workspace.id})),
-                        tone: UiTone::Neutral,
-                        selected: false,
-                        disabled: false,
-                        compact: true,
-                    },
-                ],
-            });
-            children.push(UiNode::Text {
-                id: format!("banana.sidebar.ws.{}.path", workspace_index),
-                text: truncate_bytes(&workspace.dir_path, 120),
-                style: UiTextStyle::Small,
-            });
-            let sessions: Vec<&SessionView> = ui
-                .sessions
-                .iter()
-                .filter(|session| session.workspace_id.as_deref() == Some(workspace.id.as_str()))
-                .collect();
-            if sessions.is_empty() {
-                children.push(UiNode::Text {
-                    id: format!("banana.sidebar.ws.{}.empty", workspace_index),
-                    text: "No sessions yet · start a new chat".into(),
-                    style: UiTextStyle::Small,
-                });
-            }
-            for (session_index, session) in sessions.iter().enumerate() {
-                let selected = ui.active_session_id == session.id;
-                let title = session
-                    .name
-                    .clone()
-                    .filter(|name| !name.trim().is_empty())
-                    .unwrap_or_else(|| session.id.clone());
-                let status = ui
-                    .chats
-                    .get(&session.id)
-                    .map(|chat| chat.status.clone())
-                    .unwrap_or_else(|| "ready".into());
-                children.push(UiNode::ListItem {
-                    id: format!(
-                        "banana.sidebar.ws.{}.session.{}",
-                        workspace_index, session_index
-                    ),
-                    title: truncate_bytes(&title, 80),
-                    subtitle: Some(truncate_bytes(&session.id, 140)),
-                    badge: Some(truncate_bytes(display_status(&status), 24)),
-                    badge_tone: if selected {
-                        tone_for_chat_status(&status)
-                    } else {
-                        UiTone::Neutral
-                    },
-                    icon: None,
-                    action: "session.select".into(),
-                    payload: Some(json!({"session_id": session.id})),
-                    selected,
-                    disabled: false,
-                    depth: None,
-                });
-            }
-        }
-    }
-    if let Some(error) = &ui.workspace_error {
-        children.push(UiNode::Text {
-            id: "banana.sidebar.workspace_error".into(),
-            text: format!("Workspace error: {}", truncate_bytes(error, 500)),
-            style: UiTextStyle::Small,
-        });
-    }
-    if let Some(error) = bridge_error {
-        children.push(UiNode::Text {
-            id: "banana.sidebar.bridge_error".into(),
-            text: format!("Bridge error: {}", truncate_bytes(error, 500)),
-            style: UiTextStyle::Small,
-        });
-    }
-    children.push(UiNode::Spacer {
-        id: "banana.sidebar.spacer".into(),
-        size: None,
-        grow: true,
-    });
-    children.push(UiNode::Text {
-        id: "banana.sidebar.footer".into(),
-        text: "Drag the banana to move it. Click to chat; Esc closes.".into(),
-        style: UiTextStyle::Small,
-    });
-    let root = UiNode::Panel {
-        id: "banana.sidebar.root".into(),
-        title: None,
-        tone: None,
-        grow: true,
-        padding: Some(12),
-        max_width: None,
-        align: None,
-        elevated: false,
-        children: vec![UiNode::Column {
-            id: "banana.sidebar.body".into(),
-            gap: Some(2),
-            children,
-        }],
-    };
-    home_contribution(
-        SIDEBAR_SURFACE_ID,
-        "Banana Workspace",
-        UiSlot::Left,
-        10,
-        root,
-    )
+    home_ui::build_sidebar_contribution(ui, bridge_error)
 }
 
 fn build_chat_contribution(ui: &UiState, bridge_error: Option<&str>) -> UiContribution {
-    let active = ui.active_session_id.clone();
-    let has_active = !active.is_empty();
-    let (workspace_id, _session_name, _preset) = session_info(ui, &active);
-    let chat = ui
-        .chats
-        .get(&active)
-        .cloned()
-        .unwrap_or_else(ChatState::default);
-    let title = session_display_name(ui, &active);
-    let workspace_label =
-        workspace_name(ui, workspace_id.as_deref()).unwrap_or_else(|| "Project workspace".into());
-
-    let mut children = Vec::new();
-    if has_active {
-        let mut header = vec![
-            UiNode::Column {
-                id: "banana.chat.title_col".into(),
-                gap: Some(0),
-                children: vec![
-                    UiNode::Text {
-                        id: "banana.chat.title".into(),
-                        text: title,
-                        style: UiTextStyle::Heading,
-                    },
-                    UiNode::Text {
-                        id: "banana.chat.subtitle".into(),
-                        text: format!("{} · normal session", workspace_label),
-                        style: UiTextStyle::Muted,
-                    },
-                ],
-            },
-            UiNode::Spacer {
-                id: "banana.chat.header.spacer".into(),
-                size: None,
-                grow: true,
-            },
-            UiNode::Badge {
-                id: "banana.chat.preset".into(),
-                text: "normal".into(),
-                tone: UiTone::Neutral,
-            },
-            UiNode::Badge {
-                id: "banana.chat.status".into(),
-                text: truncate_bytes(display_status(&chat.status), 60),
-                tone: tone_for_chat_status(&chat.status),
-            },
-        ];
-        if let Some(workspace_id) = &workspace_id {
-            header.push(UiNode::Button {
-                id: "banana.chat.new_session".into(),
-                label: "New chat".into(),
-                action: "session.new".into(),
-                payload: Some(json!({"workspace_id": workspace_id})),
-                tone: UiTone::Neutral,
-                selected: false,
-                disabled: false,
-                compact: true,
-            });
-        }
-        children.push(UiNode::Row {
-            id: "banana.chat.header".into(),
-            gap: Some(2),
-            children: header,
-        });
-        children.push(UiNode::Divider {
-            id: "banana.chat.divider.top".into(),
-        });
-        children.push(UiNode::Row {
-            id: "banana.chat.scope_row".into(),
-            gap: Some(2),
-            children: vec![
-                UiNode::Text {
-                    id: "banana.chat.scope".into(),
-                    text: "Project session · UI tools only".into(),
-                    style: UiTextStyle::Small,
-                },
-                UiNode::Spacer {
-                    id: "banana.chat.scope.spacer".into(),
-                    size: None,
-                    grow: true,
-                },
-                UiNode::Text {
-                    id: "banana.chat.history_hint".into(),
-                    text: format!("{} messages", chat.messages.len()),
-                    style: UiTextStyle::Small,
-                },
-            ],
-        });
-        if let Some(error) = &chat.error {
-            children.push(UiNode::Panel {
-                id: "banana.chat.error_panel".into(),
-                title: None,
-                tone: Some(UiTone::Danger),
-                grow: false,
-                padding: Some(8),
-                max_width: None,
-                align: None,
-                elevated: false,
-                children: vec![UiNode::Text {
-                    id: "banana.chat.error".into(),
-                    text: format!("{}: {}", error.code, truncate_bytes(&error.message, 1800)),
-                    style: UiTextStyle::Small,
-                }],
-            });
-        }
-        if !chat.pending_confirmation.is_empty() && chat.status == "awaiting_confirmation" {
-            children.push(UiNode::Panel {
-                id: "banana.chat.pending_panel".into(),
-                title: None,
-                tone: Some(UiTone::Warning),
-                grow: false,
-                padding: Some(8),
-                max_width: None,
-                align: None,
-                elevated: false,
-                children: vec![UiNode::Row {
-                    id: "banana.chat.pending_row".into(),
-                    gap: Some(2),
-                    children: vec![
-                        UiNode::Text {
-                            id: "banana.chat.pending".into(),
-                            text: format!(
-                                "Approval needed: {}",
-                                truncate_bytes(&pending_summary(&chat.pending_confirmation), 900)
-                            ),
-                            style: UiTextStyle::Small,
-                        },
-                        UiNode::Spacer {
-                            id: "banana.chat.pending.spacer".into(),
-                            size: None,
-                            grow: true,
-                        },
-                        UiNode::Button {
-                            id: "banana.chat.confirm".into(),
-                            label: "Confirm".into(),
-                            action: "chat.confirm".into(),
-                            payload: None,
-                            tone: UiTone::Warning,
-                            selected: false,
-                            disabled: false,
-                            compact: true,
-                        },
-                        UiNode::Button {
-                            id: "banana.chat.cancel".into(),
-                            label: "Cancel".into(),
-                            action: "chat.cancel".into(),
-                            payload: None,
-                            tone: UiTone::Neutral,
-                            selected: false,
-                            disabled: false,
-                            compact: true,
-                        },
-                    ],
-                }],
-            });
-        }
-        let mut message_nodes =
-            message_bubbles(&chat.messages, "banana.chat.message", MAX_UI_MESSAGES, 520);
-        if message_nodes.is_empty() {
-            message_nodes.push(UiNode::Text {
-                id: "banana.chat.empty".into(),
-                text: "Start a conversation in this project session.".into(),
-                style: UiTextStyle::Muted,
-            });
-        }
-        children.push(UiNode::Scroll {
-            id: "banana.messages".into(),
-            axis: UiScrollAxis::Vertical,
-            grow: true,
-            children: vec![UiNode::Column {
-                id: "banana.messages.col".into(),
-                gap: Some(2),
-                children: message_nodes,
-            }],
-        });
-        children.push(UiNode::Panel {
-            id: "banana.composer".into(),
-            title: None,
-            tone: None,
-            grow: false,
-            padding: Some(10),
-            max_width: None,
-            align: None,
-            elevated: false,
-            children: vec![
-                UiNode::TextInput {
-                    id: "banana.input".into(),
-                    label: None,
-                    placeholder: Some("Ask for a follow-up change…".into()),
-                    value: if chat.input_clear_toggle {
-                        Some(String::new())
-                    } else {
-                        None
-                    },
-                    action: "chat.send".into(),
-                    change_action: Some("chat.draft".into()),
-                    payload: None,
-                    disabled: false,
-                    autofocus: true,
-                    escape_action: None,
-                },
-                UiNode::Row {
-                    id: "banana.composer.row".into(),
-                    gap: Some(2),
-                    children: vec![
-                        UiNode::Badge {
-                            id: "banana.composer.mode".into(),
-                            text: "normal".into(),
-                            tone: UiTone::Neutral,
-                        },
-                        UiNode::Spacer {
-                            id: "banana.composer.spacer".into(),
-                            size: None,
-                            grow: true,
-                        },
-                        UiNode::Button {
-                            id: "banana.send".into(),
-                            label: "Send".into(),
-                            action: "chat.send".into(),
-                            payload: Some(json!({"submit": "button"})),
-                            tone: UiTone::Info,
-                            selected: false,
-                            disabled: false,
-                            compact: false,
-                        },
-                    ],
-                },
-            ],
-        });
-    } else {
-        children.push(UiNode::Row {
-            id: "banana.chat.header".into(),
-            gap: Some(2),
-            children: vec![
-                UiNode::Text {
-                    id: "banana.chat.title".into(),
-                    text: "Project sessions".into(),
-                    style: UiTextStyle::Heading,
-                },
-                UiNode::Spacer {
-                    id: "banana.chat.header.spacer".into(),
-                    size: None,
-                    grow: true,
-                },
-                UiNode::Badge {
-                    id: "banana.chat.status".into(),
-                    text: "no session".into(),
-                    tone: UiTone::Neutral,
-                },
-            ],
-        });
-        children.push(UiNode::Divider {
-            id: "banana.chat.divider.top".into(),
-        });
-        children.push(UiNode::Panel {
-            id: "banana.chat.no_session".into(),
-            title: None,
-            tone: Some(UiTone::Info),
-            grow: false,
-            padding: Some(16),
-            max_width: Some(520),
-            align: Some(UiAlign::Center),
-            elevated: false,
-            children: vec![
-                UiNode::Text {
-                    id: "banana.chat.empty".into(),
-                    text: "No project session selected".into(),
-                    style: UiTextStyle::Strong,
-                },
-                UiNode::Text {
-                    id: "banana.chat.no_session_hint".into(),
-                    text: "Choose a project session in the sidebar or create a new chat. Super Banana is available from the floating banana at any time."
-                        .into(),
-                    style: UiTextStyle::Muted,
-                },
-            ],
-        });
-        children.push(UiNode::Spacer {
-            id: "banana.chat.empty_spacer".into(),
-            size: None,
-            grow: true,
-        });
-    }
-    if let Some(error) = bridge_error {
-        children.push(UiNode::Text {
-            id: "banana.bridge_error".into(),
-            text: format!("Bridge error: {}", truncate_bytes(error, 500)),
-            style: UiTextStyle::Small,
-        });
-    }
-    let root = UiNode::Panel {
-        id: "banana.home.root".into(),
-        title: None,
-        tone: None,
-        grow: true,
-        padding: Some(16),
-        max_width: None,
-        align: None,
-        elevated: false,
-        children: vec![UiNode::Column {
-            id: "banana.body".into(),
-            gap: Some(2),
-            children,
-        }],
-    };
-    home_contribution(HOME_SURFACE_ID, "Banana Chat", UiSlot::Center, 10, root)
+    home_ui::build_chat_contribution(ui, bridge_error)
 }
 
 fn build_context_contribution(
@@ -1482,604 +929,11 @@ fn build_context_contribution(
     state_status: &Value,
     bridge_error: Option<&str>,
 ) -> UiContribution {
-    let active = ui.active_session_id.clone();
-    let has_active = !active.is_empty();
-    let (workspace_id, _session_name, _preset) = session_info(ui, &active);
-    let chat = ui
-        .chats
-        .get(&active)
-        .cloned()
-        .unwrap_or_else(ChatState::default);
-    let banana_chat = ui
-        .chats
-        .get(BANANA_SINGLETON_SESSION_ID)
-        .cloned()
-        .unwrap_or_else(ChatState::default);
-    let state = state_kind(state_status);
-    let thought = string_field(state_status, "thought").unwrap_or_default();
-    let workspace_label = workspace_name(ui, workspace_id.as_deref())
-        .or_else(|| workspace_id.clone())
-        .unwrap_or_else(|| "—".into());
-
-    let mut children = vec![UiNode::Row {
-        id: "banana.context.header".into(),
-        gap: Some(2),
-        children: vec![
-            UiNode::Text {
-                id: "banana.context.title".into(),
-                text: "Context".into(),
-                style: UiTextStyle::Heading,
-            },
-            UiNode::Spacer {
-                id: "banana.context.header.spacer".into(),
-                size: None,
-                grow: true,
-            },
-            UiNode::Badge {
-                id: "banana.context.agent_state".into(),
-                text: truncate_bytes(&state, 40),
-                tone: tone_for_banana_state(&state),
-            },
-        ],
-    }];
-    children.push(UiNode::Divider {
-        id: "banana.context.divider.top".into(),
-    });
-    if has_active {
-        let mut session_children = vec![
-            UiNode::Text {
-                id: "banana.context.session.label".into(),
-                text: "CURRENT SESSION".into(),
-                style: UiTextStyle::Label,
-            },
-            UiNode::Text {
-                id: "banana.context.session".into(),
-                text: session_display_name(ui, &active),
-                style: UiTextStyle::Strong,
-            },
-            UiNode::Text {
-                id: "banana.context.session_id".into(),
-                text: truncate_bytes(&active, 120),
-                style: UiTextStyle::Small,
-            },
-            UiNode::Text {
-                id: "banana.context.workspace".into(),
-                text: format!("Workspace · {}", workspace_label),
-                style: UiTextStyle::Small,
-            },
-            UiNode::Row {
-                id: "banana.context.session.badges".into(),
-                gap: Some(1),
-                children: vec![
-                    UiNode::Badge {
-                        id: "banana.context.preset".into(),
-                        text: "normal".into(),
-                        tone: UiTone::Neutral,
-                    },
-                    UiNode::Badge {
-                        id: "banana.context.status".into(),
-                        text: truncate_bytes(display_status(&chat.status), 40),
-                        tone: tone_for_chat_status(&chat.status),
-                    },
-                ],
-            },
-        ];
-        session_children.push(UiNode::Text {
-            id: "banana.context.tools_label".into(),
-            text: "CAPABILITIES".into(),
-            style: UiTextStyle::Label,
-        });
-        session_children.push(UiNode::Badge {
-            id: "banana.context.tools".into(),
-            text: "UI tools only".into(),
-            tone: UiTone::Neutral,
-        });
-        session_children.push(UiNode::Text {
-            id: "banana.context.tools_scope".into(),
-            text: "list, click, type, scroll, drag, screenshot. Gateway tools (clevis.*) are exclusive to Super Banana."
-                .into(),
-            style: UiTextStyle::Small,
-        });
-        session_children.push(UiNode::Text {
-            id: "banana.context.history_label".into(),
-            text: "HISTORY".into(),
-            style: UiTextStyle::Label,
-        });
-        session_children.push(UiNode::Text {
-            id: "banana.context.history".into(),
-            text: format!("/agent/context · {} messages", chat.messages.len()),
-            style: UiTextStyle::Small,
-        });
-        session_children.push(UiNode::Text {
-            id: "banana.context.thought".into(),
-            text: if thought.trim().is_empty() {
-                "No active thought".into()
-            } else {
-                truncate_bytes(&thought, 300)
-            },
-            style: UiTextStyle::Small,
-        });
-        children.push(UiNode::Panel {
-            id: "banana.context.session.panel".into(),
-            title: None,
-            tone: None,
-            grow: false,
-            padding: Some(12),
-            max_width: None,
-            align: None,
-            elevated: false,
-            children: vec![UiNode::Column {
-                id: "banana.context.session.panel.body".into(),
-                gap: Some(1),
-                children: session_children,
-            }],
-        });
-        if !chat.pending_confirmation.is_empty() {
-            children.push(UiNode::Panel {
-                id: "banana.context.pending_panel".into(),
-                title: None,
-                tone: Some(UiTone::Warning),
-                grow: false,
-                padding: Some(10),
-                max_width: None,
-                align: None,
-                elevated: false,
-                children: vec![UiNode::Text {
-                    id: "banana.context.pending".into(),
-                    text: format!(
-                        "Approval needed: {}",
-                        truncate_bytes(&pending_summary(&chat.pending_confirmation), 500)
-                    ),
-                    style: UiTextStyle::Small,
-                }],
-            });
-        }
-        if let Some(error) = &chat.error {
-            children.push(UiNode::Panel {
-                id: "banana.context.error_panel".into(),
-                title: None,
-                tone: Some(UiTone::Danger),
-                grow: false,
-                padding: Some(10),
-                max_width: None,
-                align: None,
-                elevated: false,
-                children: vec![UiNode::Text {
-                    id: "banana.context.error".into(),
-                    text: format!("{}: {}", error.code, truncate_bytes(&error.message, 500)),
-                    style: UiTextStyle::Small,
-                }],
-            });
-        }
-    } else {
-        children.push(UiNode::Text {
-            id: "banana.context.no_session".into(),
-            text: "Select or create a project session to see its context here.".into(),
-            style: UiTextStyle::Muted,
-        });
-    }
-    children.push(UiNode::Divider {
-        id: "banana.context.divider.agent".into(),
-    });
-    children.push(UiNode::Panel {
-        id: "banana.context.banana.panel".into(),
-        title: None,
-        tone: Some(UiTone::Info),
-        grow: false,
-        padding: Some(12),
-        max_width: None,
-        align: None,
-        elevated: false,
-        children: vec![UiNode::Column {
-            id: "banana.context.banana.body".into(),
-            gap: Some(1),
-            children: vec![
-                UiNode::Row {
-                    id: "banana.context.banana.header".into(),
-                    gap: Some(2),
-                    children: vec![
-                        UiNode::Text {
-                            id: "banana.context.banana.title".into(),
-                            text: "SUPER BANANA".into(),
-                            style: UiTextStyle::Label,
-                        },
-                        UiNode::Spacer {
-                            id: "banana.context.banana.spacer".into(),
-                            size: None,
-                            grow: true,
-                        },
-                        UiNode::Badge {
-                            id: "banana.context.banana.status".into(),
-                            text: truncate_bytes(display_status(&banana_chat.status), 40),
-                            tone: tone_for_chat_status(&banana_chat.status),
-                        },
-                    ],
-                },
-                UiNode::Text {
-                    id: "banana.context.banana.hint".into(),
-                    text: "Floating super agent in this window. Drag the banana anywhere; click it to chat."
-                        .into(),
-                    style: UiTextStyle::Small,
-                },
-                UiNode::Row {
-                    id: "banana.context.banana.actions".into(),
-                    gap: Some(1),
-                    children: vec![UiNode::Button {
-                        id: "banana.context.banana.open".into(),
-                        label: if ui.agent_expanded {
-                            "Close chat".into()
-                        } else {
-                            "Open chat".into()
-                        },
-                        action: if ui.agent_expanded {
-                            "agent.collapse".into()
-                        } else {
-                            "agent.open".into()
-                        },
-                        payload: Some(json!({"session_id": BANANA_SINGLETON_SESSION_ID})),
-                        tone: UiTone::Info,
-                        selected: false,
-                        disabled: false,
-                        compact: true,
-                    }],
-                },
-            ],
-        }],
-    });
-    if let Some(error) = state_status
-        .get("last_error")
-        .and_then(Value::as_str)
-        .filter(|error| !error.trim().is_empty())
-    {
-        children.push(UiNode::Text {
-            id: "banana.context.state_error".into(),
-            text: format!("Runtime event error: {}", truncate_bytes(error, 400)),
-            style: UiTextStyle::Small,
-        });
-    }
-    if let Some(error) = bridge_error {
-        children.push(UiNode::Text {
-            id: "banana.context.bridge_error".into(),
-            text: format!("Bridge error: {}", truncate_bytes(error, 400)),
-            style: UiTextStyle::Small,
-        });
-    }
-    children.push(UiNode::Spacer {
-        id: "banana.context.spacer".into(),
-        size: None,
-        grow: true,
-    });
-    children.push(UiNode::Text {
-        id: "banana.context.footer".into(),
-        text: "Gateway actions use Clevis grants, approval and audit.".into(),
-        style: UiTextStyle::Small,
-    });
-    let root = UiNode::Panel {
-        id: "banana.context.root".into(),
-        title: None,
-        tone: None,
-        grow: true,
-        padding: Some(16),
-        max_width: None,
-        align: None,
-        elevated: false,
-        children: vec![UiNode::Column {
-            id: "banana.context.body".into(),
-            gap: Some(2),
-            children,
-        }],
-    };
-    home_contribution(
-        CONTEXT_SURFACE_ID,
-        "Banana Context",
-        UiSlot::Right,
-        10,
-        root,
-    )
+    home_ui::build_context_contribution(ui, state_status, bridge_error)
 }
 
 fn build_agent_contribution(ui: &UiState, bridge_error: Option<&str>) -> UiContribution {
-    let banana_chat = ui
-        .chats
-        .get(BANANA_SINGLETON_SESSION_ID)
-        .cloned()
-        .unwrap_or_else(ChatState::default);
-    let banana_overlay = UiNode::Overlay {
-        id: "banana.agent.entry".into(),
-        x: Some(96),
-        y: Some(10),
-        width: 120,
-        height: 102,
-        anchor: UiAnchor::BottomLeft,
-        z: 50,
-        scale: None,
-        opacity: None,
-        action: Some("session.banana".into()),
-        payload: Some(json!({"session_id": BANANA_SINGLETON_SESSION_ID})),
-        animation: Some(UiAnimation {
-            duration_ms: 260,
-            easing: UiEasing::EaseOut,
-        }),
-        motion: None,
-        follow: None,
-        dismiss_action: None,
-        children: vec![
-            UiNode::Svg {
-                id: "banana.agent.art".into(),
-                src: banana_svg_uri().into(),
-                alt: Some("Super Banana agent".into()),
-                fit: UiImageFit::Contain,
-                width: Some(78),
-                height: Some(78),
-                action: None,
-                payload: None,
-            },
-            UiNode::Text {
-                id: "banana.agent.label".into(),
-                text: "Super Banana".into(),
-                style: UiTextStyle::Small,
-            },
-        ],
-    };
-    let mut children = vec![banana_overlay];
-    if ui.agent_expanded {
-        let status = display_status(&banana_chat.status);
-        let mut message_nodes = message_bubbles(
-            &banana_chat.messages,
-            "banana.agent.message",
-            AGENT_OVERLAY_MESSAGES,
-            280,
-        );
-        if message_nodes.is_empty() {
-            message_nodes.push(UiNode::Text {
-                id: "banana.agent.empty".into(),
-                text: "Ask Super Banana to inspect, operate or control Clevis.".into(),
-                style: UiTextStyle::Small,
-            });
-        }
-        let mut panel_children = vec![
-            UiNode::Row {
-                id: "banana.agent.header".into(),
-                gap: Some(2),
-                children: vec![
-                    UiNode::Image {
-                        id: "banana.agent.avatar".into(),
-                        src: banana_png_uri().into(),
-                        alt: Some("Super Banana agent".into()),
-                        fit: UiImageFit::Contain,
-                        width: Some(28),
-                        height: Some(28),
-                        action: None,
-                        payload: None,
-                    },
-                    UiNode::Column {
-                        id: "banana.agent.header_text".into(),
-                        gap: Some(0),
-                        children: vec![
-                            UiNode::Text {
-                                id: "banana.agent.title".into(),
-                                text: "Super Banana".into(),
-                                style: UiTextStyle::Strong,
-                            },
-                            UiNode::Text {
-                                id: "banana.agent.subtitle".into(),
-                                text: "Super agent · banana-singleton".into(),
-                                style: UiTextStyle::Small,
-                            },
-                        ],
-                    },
-                    UiNode::Spacer {
-                        id: "banana.agent.header.spacer".into(),
-                        size: None,
-                        grow: true,
-                    },
-                    UiNode::Badge {
-                        id: "banana.agent.status".into(),
-                        text: status.into(),
-                        tone: tone_for_chat_status(&banana_chat.status),
-                    },
-                    UiNode::Button {
-                        id: "banana.agent.close".into(),
-                        label: "×".into(),
-                        action: "agent.collapse".into(),
-                        payload: None,
-                        tone: UiTone::Neutral,
-                        selected: false,
-                        disabled: false,
-                        compact: true,
-                    },
-                ],
-            },
-            UiNode::Divider {
-                id: "banana.agent.divider.top".into(),
-            },
-            UiNode::Scroll {
-                id: "banana.agent.messages".into(),
-                axis: UiScrollAxis::Vertical,
-                grow: true,
-                children: vec![UiNode::Column {
-                    id: "banana.agent.messages.col".into(),
-                    gap: Some(1),
-                    children: message_nodes,
-                }],
-            },
-        ];
-        if !banana_chat.pending_confirmation.is_empty()
-            && banana_chat.status == "awaiting_confirmation"
-        {
-            panel_children.push(UiNode::Panel {
-                id: "banana.agent.pending_panel".into(),
-                title: None,
-                tone: Some(UiTone::Warning),
-                grow: false,
-                padding: Some(8),
-                max_width: None,
-                align: None,
-                elevated: false,
-                children: vec![UiNode::Column {
-                    id: "banana.agent.pending.body".into(),
-                    gap: Some(1),
-                    children: vec![
-                        UiNode::Text {
-                            id: "banana.agent.pending".into(),
-                            text: format!(
-                                "Approval needed: {}",
-                                truncate_bytes(
-                                    &pending_summary(&banana_chat.pending_confirmation),
-                                    260
-                                )
-                            ),
-                            style: UiTextStyle::Small,
-                        },
-                        UiNode::Row {
-                            id: "banana.agent.pending.actions".into(),
-                            gap: Some(1),
-                            children: vec![
-                                UiNode::Button {
-                                    id: "banana.agent.confirm".into(),
-                                    label: "Confirm".into(),
-                                    action: "agent.confirm".into(),
-                                    payload: None,
-                                    tone: UiTone::Warning,
-                                    selected: false,
-                                    disabled: false,
-                                    compact: true,
-                                },
-                                UiNode::Button {
-                                    id: "banana.agent.cancel".into(),
-                                    label: "Cancel".into(),
-                                    action: "agent.cancel".into(),
-                                    payload: None,
-                                    tone: UiTone::Neutral,
-                                    selected: false,
-                                    disabled: false,
-                                    compact: true,
-                                },
-                            ],
-                        },
-                    ],
-                }],
-            });
-        }
-        if let Some(error) = &banana_chat.error {
-            let text = if error.code == "CONFIRMATION_REQUIRED" {
-                "Waiting for your approval before continuing.".to_string()
-            } else if error.code == "CANCELLED" {
-                "Stopped the pending action.".to_string()
-            } else {
-                truncate_bytes(&error.message, 240)
-            };
-            panel_children.push(UiNode::Panel {
-                id: "banana.agent.error_panel".into(),
-                title: None,
-                tone: Some(if error.code == "CONFIRMATION_REQUIRED" {
-                    UiTone::Warning
-                } else {
-                    UiTone::Danger
-                }),
-                grow: false,
-                padding: Some(8),
-                max_width: None,
-                align: None,
-                elevated: false,
-                children: vec![UiNode::Text {
-                    id: "banana.agent.error".into(),
-                    text,
-                    style: UiTextStyle::Small,
-                }],
-            });
-        }
-        if let Some(error) = bridge_error {
-            panel_children.push(UiNode::Text {
-                id: "banana.agent.bridge_error".into(),
-                text: format!("Bridge error: {}", truncate_bytes(error, 300)),
-                style: UiTextStyle::Small,
-            });
-        }
-        panel_children.push(UiNode::Divider {
-            id: "banana.agent.divider.bottom".into(),
-        });
-        panel_children.push(UiNode::TextInput {
-            id: "banana.agent.input".into(),
-            label: None,
-            placeholder: Some("Message Super Banana…".into()),
-            value: if banana_chat.input_clear_toggle {
-                Some(String::new())
-            } else {
-                None
-            },
-            action: "agent.send".into(),
-            change_action: Some("agent.draft".into()),
-            payload: None,
-            disabled: false,
-            autofocus: true,
-            escape_action: Some("agent.collapse".into()),
-        });
-        panel_children.push(UiNode::Row {
-            id: "banana.agent.composer.row".into(),
-            gap: Some(2),
-            children: vec![
-                UiNode::Text {
-                    id: "banana.agent.composer.hint".into(),
-                    text: "Enter to send · Esc to close".into(),
-                    style: UiTextStyle::Small,
-                },
-                UiNode::Spacer {
-                    id: "banana.agent.composer.spacer".into(),
-                    size: None,
-                    grow: true,
-                },
-                UiNode::Button {
-                    id: "banana.agent.send".into(),
-                    label: "Send".into(),
-                    action: "agent.send".into(),
-                    payload: Some(json!({"submit": "button"})),
-                    tone: UiTone::Info,
-                    selected: false,
-                    disabled: false,
-                    compact: false,
-                },
-            ],
-        });
-        let chat_panel = UiNode::Panel {
-            id: "banana.agent.chat.panel".into(),
-            title: None,
-            tone: None,
-            grow: true,
-            padding: Some(12),
-            max_width: None,
-            align: None,
-            elevated: true,
-            children: panel_children,
-        };
-        children.push(UiNode::Overlay {
-            id: "banana.agent.chat".into(),
-            x: Some(0),
-            y: Some(0),
-            width: 380,
-            height: 392,
-            anchor: UiAnchor::TopLeft,
-            z: 60,
-            scale: None,
-            opacity: None,
-            action: None,
-            payload: None,
-            animation: Some(UiAnimation {
-                duration_ms: 220,
-                easing: UiEasing::EaseOut,
-            }),
-            motion: None,
-            follow: Some("banana.agent.entry".into()),
-            dismiss_action: Some("agent.collapse".into()),
-            children: vec![chat_panel],
-        });
-    }
-    let root = UiNode::Column {
-        id: "banana.agent.root".into(),
-        gap: Some(0),
-        children,
-    };
-    home_contribution(AGENT_SURFACE_ID, "Super Banana", UiSlot::Center, 99, root)
+    home_ui::build_agent_contribution(ui, bridge_error)
 }
 
 fn build_all_contributions(shared: &Shared, state_status: &Value) -> Vec<(String, UiContribution)> {
@@ -2167,6 +1021,8 @@ fn run_worker(shared: Arc<Shared>, instance_token: String) {
     let mut next_heartbeat = Instant::now();
     let heartbeat_deadline = Instant::now() + Duration::from_millis(1200);
     let mut any_surface_published = false;
+    let mut published_this_instance: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
     let mut state_status: Option<Value> = None;
 
     while !shared.stop.load(Ordering::Acquire) {
@@ -2197,58 +1053,103 @@ fn run_worker(shared: Arc<Shared>, instance_token: String) {
         let status_snapshot = state_status
             .clone()
             .unwrap_or_else(|| shared.current_state_status());
-        let contributions = build_all_contributions(&shared, &status_snapshot);
-        for (surface_id, contribution) in contributions {
-            if Instant::now() < next_publish {
-                break;
-            }
-            let needs_publish = {
-                let publish = shared.lock_publish();
-                publish.published_contributions.get(&surface_id) != Some(&contribution)
-            };
-            if !needs_publish {
-                continue;
-            }
-            if let Err(message) = clevis_ui::validate_contribution(&contribution) {
-                set_bridge_error(&shared, Some(format!("INVALID_RESPONSE: {message}")));
-                next_publish = Instant::now() + Duration::from_millis(500);
-                break;
-            }
-            match publish_surface(&shared.host, &instance_token, &contribution) {
-                Ok(()) => {
-                    set_bridge_error(&shared, None);
-                    shared.published.store(true, Ordering::Release);
-                    any_surface_published = true;
-                    shared
-                        .lock_publish()
-                        .published_contributions
-                        .insert(surface_id, contribution);
-                    next_heartbeat = Instant::now() + Duration::from_millis(300);
+        let mut pass_attempts = 0usize;
+        loop {
+            let generation = shared.generation.load(Ordering::SeqCst);
+            let contributions = build_all_contributions(&shared, &status_snapshot);
+            let mut restart_pass = false;
+            for (surface_id, contribution) in contributions {
+                if Instant::now() < next_publish {
+                    break;
                 }
-                Err(error) => {
-                    set_bridge_error(&shared, Some(format!("{}: {}", error.code, error.message)));
-                    shared.published.store(false, Ordering::Release);
+                if shared.generation.load(Ordering::SeqCst) != generation {
+                    restart_pass = true;
+                    break;
+                }
+                let already_published = published_this_instance.contains(&surface_id);
+                let cache_matches = {
+                    let publish = shared.lock_publish();
+                    publish.published_contributions.get(&surface_id) == Some(&contribution)
+                };
+                if already_published && cache_matches {
+                    continue;
+                }
+                if let Err(message) = clevis_ui::validate_contribution(&contribution) {
+                    set_bridge_error(&shared, Some(format!("INVALID_RESPONSE: {message}")));
                     next_publish = Instant::now() + Duration::from_millis(500);
                     break;
                 }
+                match publish_surface(&shared.host, &instance_token, &contribution) {
+                    Ok(()) => {
+                        set_bridge_error(&shared, None);
+                        any_surface_published = true;
+                        published_this_instance.insert(surface_id.clone());
+                        let all_published = ALL_SURFACE_IDS
+                            .iter()
+                            .all(|id| published_this_instance.contains(*id));
+                        shared.published.store(all_published, Ordering::Release);
+                        if shared.generation.load(Ordering::SeqCst) != generation {
+                            // The publish may have carried a stale snapshot that
+                            // overwrote an action callback update; drop the cached
+                            // contribution so a fresh pass republishes it.
+                            shared
+                                .lock_publish()
+                                .published_contributions
+                                .remove(&surface_id);
+                            restart_pass = true;
+                            break;
+                        }
+                        shared
+                            .lock_publish()
+                            .published_contributions
+                            .insert(surface_id, contribution);
+                        next_heartbeat = Instant::now() + Duration::from_millis(300);
+                    }
+                    Err(error) => {
+                        set_bridge_error(
+                            &shared,
+                            Some(format!("{}: {}", error.code, error.message)),
+                        );
+                        shared.published.store(false, Ordering::Release);
+                        next_publish = Instant::now() + Duration::from_millis(500);
+                        break;
+                    }
+                }
             }
+            if !restart_pass || pass_attempts >= 4 {
+                break;
+            }
+            pass_attempts += 1;
         }
 
         if !shared.action_started.load(Ordering::Acquire)
             && Instant::now() < heartbeat_deadline
             && Instant::now() >= next_heartbeat
         {
-            let cached: Vec<UiContribution> = shared
+            let generation = shared.generation.load(Ordering::SeqCst);
+            let cached: Vec<(String, UiContribution)> = shared
                 .lock_publish()
                 .published_contributions
-                .values()
-                .cloned()
+                .iter()
+                .map(|(surface_id, contribution)| (surface_id.clone(), contribution.clone()))
                 .collect();
             let mut heartbeat_ok = true;
-            for contribution in cached {
+            for (surface_id, contribution) in cached {
+                if shared.generation.load(Ordering::SeqCst) != generation {
+                    heartbeat_ok = false;
+                    break;
+                }
                 match publish_surface(&shared.host, &instance_token, &contribution) {
                     Ok(()) => {
                         any_surface_published = true;
+                        if shared.generation.load(Ordering::SeqCst) != generation {
+                            shared
+                                .lock_publish()
+                                .published_contributions
+                                .remove(&surface_id);
+                            heartbeat_ok = false;
+                            break;
+                        }
                     }
                     Err(error) => {
                         set_bridge_error(
@@ -2263,7 +1164,10 @@ fn run_worker(shared: Arc<Shared>, instance_token: String) {
             }
             if heartbeat_ok {
                 set_bridge_error(&shared, None);
-                shared.published.store(true, Ordering::Release);
+                let all_published = ALL_SURFACE_IDS
+                    .iter()
+                    .all(|id| published_this_instance.contains(*id));
+                shared.published.store(all_published, Ordering::Release);
             }
             next_heartbeat = Instant::now() + Duration::from_millis(300);
         }
@@ -2363,6 +1267,18 @@ fn chat_target_session(shared: &Shared, surface_id: &str) -> Result<String, RpcE
     Ok(active)
 }
 
+fn wait_for_initial_publish(shared: &Shared) {
+    // Ensure this plugin generation has republished every surface with its
+    // own instance token before handling actions. A retiring generation may
+    // still be registered while the new one starts up; acting on a surface
+    // still owned by the old token lets its delayed deactivate remove the
+    // surface mid-action.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline && !shared.published.load(Ordering::Acquire) {
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn handle_ui_action(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, RpcError> {
     let request: ActionCallbackRequest = serde_json::from_slice(payload)
         .map_err(|error| RpcError::new("BAD_REQUEST", error.to_string()))?;
@@ -2370,6 +1286,7 @@ fn handle_ui_action(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, RpcError
     if !ALL_SURFACE_IDS.contains(&request.surface_id.as_str()) {
         return Err(RpcError::new("BAD_REQUEST", "unknown Banana surface"));
     }
+    wait_for_initial_publish(shared);
 
     let mut draft_only = false;
     let result = match (request.node_id.as_str(), request.action.as_str()) {
@@ -2525,6 +1442,23 @@ fn handle_ui_action(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, RpcError
             select_normal_session(shared, &session_id)?;
             json!({"session_id": session_id, "active_session_id": session_id, "focused": true})
         }
+        (_, "context.tab") => {
+            let tab = request
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("tab"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if !matches!(tab, "session" | "context" | "tools") {
+                return Err(RpcError::new(
+                    "BAD_REQUEST",
+                    "context.tab requires tab payload (session|context|tools)",
+                ));
+            }
+            shared.lock_ui().context_tab = tab.to_string();
+            json!({"tab": tab})
+        }
         (_, "session.new") => {
             let workspace_id = request
                 .payload
@@ -2551,6 +1485,7 @@ fn handle_ui_action(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, RpcError
         return serde_json::to_vec(&response)
             .map_err(|error| RpcError::new("ENCODE", error.to_string()));
     }
+    shared.generation.fetch_add(1, Ordering::SeqCst);
 
     let state_status = shared.current_state_status();
     let built = build_all_contributions(shared, &state_status);
@@ -2632,6 +1567,7 @@ impl Plugin for BananaPlugin {
             bridge_error: Mutex::new(None),
             publish: Mutex::new(PublishState::default()),
             action_started: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
             stop: Arc::new(AtomicBool::new(false)),
         });
         let (job_tx, job_rx) = mpsc::channel();
@@ -2799,6 +1735,7 @@ mod tests {
                     },
                 ],
                 status: "completed".into(),
+                last_run_ms: Some(1200),
                 ..ChatState::default()
             },
         );
@@ -2852,6 +1789,57 @@ mod tests {
                     label.as_deref().unwrap_or_default(),
                     placeholder.as_deref().unwrap_or_default()
                 )),
+                UiNode::Badge { text, .. } => Some(text.clone()),
+                UiNode::IconButton { label, .. } => Some(label.clone()),
+                UiNode::ListRow {
+                    title,
+                    subtitle,
+                    trailing,
+                    ..
+                } => Some(format!(
+                    "{} {} {}",
+                    title,
+                    subtitle.as_deref().unwrap_or_default(),
+                    trailing.as_deref().unwrap_or_default()
+                )),
+                UiNode::SectionHeader {
+                    title, trailing, ..
+                } => Some(format!(
+                    "{} {}",
+                    title,
+                    trailing.as_deref().unwrap_or_default()
+                )),
+                UiNode::Card {
+                    title, subtitle, ..
+                } => Some(format!(
+                    "{} {}",
+                    title.as_deref().unwrap_or_default(),
+                    subtitle.as_deref().unwrap_or_default()
+                )),
+                UiNode::ToolCallCard { name, summary, .. } => Some(format!("{name} {summary}")),
+                UiNode::EmptyState {
+                    title,
+                    description,
+                    action_label,
+                    ..
+                } => Some(format!(
+                    "{} {} {}",
+                    title,
+                    description.as_deref().unwrap_or_default(),
+                    action_label.as_deref().unwrap_or_default()
+                )),
+                UiNode::Composer { model, hint, .. } => Some(format!(
+                    "{} {}",
+                    model.as_deref().unwrap_or_default(),
+                    hint.as_deref().unwrap_or_default()
+                )),
+                UiNode::Tabs { tabs, .. } => Some(
+                    tabs.iter()
+                        .map(|tab| tab.label.clone())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ),
+                UiNode::Avatar { initials, .. } => initials.clone(),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -2882,6 +1870,24 @@ mod tests {
             panic!("banana entry");
         };
         assert_eq!(action, "session.banana");
+        let UiNode::ListRow { action, .. } =
+            find_node(&sidebar, "banana.sidebar.settings").unwrap()
+        else {
+            panic!("settings row");
+        };
+        assert_eq!(action, "shell.settings.open");
+        assert!(matches!(
+            find_node(&sidebar, "banana.sidebar.projects.header").unwrap(),
+            UiNode::SectionHeader { .. }
+        ));
+        assert!(matches!(
+            find_node(&sidebar, "banana.sidebar.ws.0.new").unwrap(),
+            UiNode::IconButton {
+                action,
+                shape: clevis_ui::UiButtonShape::Rounded,
+                ..
+            } if action == "session.new"
+        ));
         let visible = visible_text(&sidebar);
         assert!(!visible.contains("pet"));
         assert!(!visible.contains("mascot"));
@@ -2926,6 +1932,29 @@ mod tests {
         assert_eq!(change_action.as_deref(), Some("chat.draft"));
         assert!(*autofocus);
         assert!(escape_action.is_none());
+        let UiNode::Composer { model, hint, .. } = find_node(&chat, "banana.composer").unwrap()
+        else {
+            panic!("composer");
+        };
+        assert_eq!(model.as_deref(), Some("Clevis agent"));
+        assert_eq!(hint.as_deref(), Some("Enter to send"));
+        let UiNode::IconButton {
+            icon,
+            shape,
+            action,
+            payload,
+            ..
+        } = find_node(&chat, "banana.send").unwrap()
+        else {
+            panic!("send button");
+        };
+        assert_eq!(*icon, clevis_ui::UiIcon::Send);
+        assert_eq!(*shape, clevis_ui::UiButtonShape::Circle);
+        assert_eq!(action, "chat.send");
+        assert_eq!(payload, &Some(json!({"submit": "button"})));
+        assert!(find_node(&chat, "banana.chat.status_line").is_some());
+        assert!(!rendered.contains("UI tools only"));
+        assert!(!rendered.contains("0 messages"));
         assert!(!rendered.contains("hello super banana"));
     }
 
@@ -2997,6 +2026,35 @@ mod tests {
         assert_eq!(change_action.as_deref(), Some("agent.draft"));
         assert_eq!(escape_action.as_deref(), Some("agent.collapse"));
         assert!(*autofocus);
+        let UiNode::Composer { model, hint, .. } =
+            find_node(&agent, "banana.agent.composer").unwrap()
+        else {
+            panic!("agent composer");
+        };
+        assert_eq!(model.as_deref(), Some("Super Banana"));
+        assert_eq!(hint.as_deref(), Some("Enter to send · Esc to close"));
+        let UiNode::IconButton {
+            icon,
+            shape,
+            action,
+            payload,
+            ..
+        } = find_node(&agent, "banana.agent.send").unwrap()
+        else {
+            panic!("agent send");
+        };
+        assert_eq!(*icon, clevis_ui::UiIcon::Send);
+        assert_eq!(*shape, clevis_ui::UiButtonShape::Circle);
+        assert_eq!(action, "agent.send");
+        assert_eq!(payload, &Some(json!({"submit": "button"})));
+        let UiNode::IconButton {
+            action: close_action,
+            ..
+        } = find_node(&agent, "banana.agent.close").unwrap()
+        else {
+            panic!("agent close");
+        };
+        assert_eq!(close_action, "agent.collapse");
         let visible = visible_text(&agent);
         assert!(!visible.contains("pet"));
         assert!(!visible.contains("mascot"));
@@ -3024,13 +2082,63 @@ mod tests {
         for needle in [
             "Release checklist",
             "Demo Project",
-            "UI tools only",
-            "SUPER BANANA",
+            "UI actions",
+            "Super Banana",
             "banana.context.banana.open",
         ] {
             assert!(rendered.contains(needle), "missing {needle}");
         }
+        assert!(!rendered.contains("UI tools only"));
+        let UiNode::Tabs { tabs, .. } = find_node(&context, "banana.context.tabs").unwrap() else {
+            panic!("context tabs");
+        };
+        assert_eq!(tabs.len(), 3);
+        assert!(tabs
+            .iter()
+            .any(|tab| tab.id == "banana.context.tab.session" && tab.selected));
+        assert!(find_node(&context, "banana.context.session.panel").is_some());
         assert!(!ALL_SURFACE_IDS.contains(&"banana.panel"));
+    }
+
+    #[test]
+    fn context_tabs_switch_to_runtime_and_tools_views() {
+        let mut ui = sample_ui();
+        ui.context_tab = "tools".into();
+        let tools = build_context_contribution(&ui, &state_json("idle", 0.0, 0.0), None);
+        clevis_ui::validate_contribution(&tools).unwrap();
+        assert!(find_node(&tools, "banana.context.tools.panel").is_some());
+        assert!(find_node(&tools, "banana.context.session.panel").is_none());
+        let UiNode::Tabs { tabs, .. } = find_node(&tools, "banana.context.tabs").unwrap() else {
+            panic!("context tabs");
+        };
+        assert!(tabs
+            .iter()
+            .any(|tab| tab.id == "banana.context.tab.tools" && tab.selected));
+        ui.context_tab = "context".into();
+        let details = build_context_contribution(&ui, &state_json("idle", 0.0, 0.0), None);
+        clevis_ui::validate_contribution(&details).unwrap();
+        assert!(find_node(&details, "banana.context.details.panel").is_some());
+        assert!(find_node(&details, "banana.context.thought").is_some());
+        let UiNode::Tabs { tabs, .. } = find_node(&details, "banana.context.tabs").unwrap() else {
+            panic!("context tabs");
+        };
+        assert!(tabs
+            .iter()
+            .any(|tab| tab.id == "banana.context.tab.context" && tab.selected));
+    }
+
+    #[test]
+    fn completed_chat_status_line_reports_elapsed_time() {
+        let mut ui = sample_ui();
+        let chat_state = ui.chats.get_mut("ws-demo-s1").unwrap();
+        chat_state.status = "completed".into();
+        chat_state.last_run_ms = Some(1200);
+        let chat = build_chat_contribution(&ui, None);
+        clevis_ui::validate_contribution(&chat).unwrap();
+        let UiNode::Text { text, .. } = find_node(&chat, "banana.chat.status_text").unwrap() else {
+            panic!("status text");
+        };
+        assert_eq!(text, "Worked for 1.2s");
     }
 
     #[test]
