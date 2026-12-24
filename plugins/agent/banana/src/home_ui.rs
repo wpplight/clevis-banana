@@ -1,7 +1,7 @@
 use super::*;
 use clevis_ui::{
     UiAlign, UiAnchor, UiAnimation, UiButtonShape, UiContribution, UiEasing, UiElevation, UiIcon,
-    UiImageFit, UiNode, UiScrollAxis, UiSlot, UiTextStyle, UiTone, UiToolStatus,
+    UiImageFit, UiNode, UiScrollAxis, UiSlot, UiTab, UiTextStyle, UiTone, UiToolStatus,
 };
 
 fn message_count_label(count: usize) -> String {
@@ -191,7 +191,6 @@ pub(super) fn build_sidebar_contribution(
     children.push(UiNode::Divider {
         id: "banana.sidebar.divider.top".into(),
     });
-    let list_start = children.len();
     let normal_sessions = ui
         .sessions
         .iter()
@@ -323,18 +322,10 @@ pub(super) fn build_sidebar_contribution(
             UiElevation::Flat,
         ));
     }
-    // Projects/sessions scroll inside the column; settings and the footer stay
-    // pinned to the bottom of the full-bleed pane.
-    let list_children = children.split_off(list_start);
-    children.push(UiNode::Scroll {
-        id: "banana.sidebar.scroll".into(),
-        axis: UiScrollAxis::Vertical,
+    children.push(UiNode::Spacer {
+        id: "banana.sidebar.spacer".into(),
+        size: None,
         grow: true,
-        children: vec![UiNode::Column {
-            id: "banana.sidebar.list".into(),
-            gap: Some(2),
-            children: list_children,
-        }],
     });
     children.push(UiNode::ListRow {
         id: "banana.sidebar.settings".into(),
@@ -355,22 +346,26 @@ pub(super) fn build_sidebar_contribution(
         text: "Drag the banana to move it. Click to chat; Esc closes.".into(),
         style: UiTextStyle::Small,
     });
-    // Full-bleed pane: no card background or border, so the column melts into
-    // the window. padding_bottom keeps the footer clear of the Settings orb.
-    let root = UiNode::Pane {
+    let root = UiNode::Panel {
         id: "banana.sidebar.root".into(),
-        padding: Some(16),
-        padding_bottom: Some(76),
-        gap: Some(2),
+        title: None,
+        tone: None,
         grow: true,
-        children,
+        padding: Some(12),
+        max_width: None,
+        align: None,
+        elevated: false,
+        children: vec![UiNode::Column {
+            id: "banana.sidebar.body".into(),
+            gap: Some(2),
+            children,
+        }],
     };
     home_contribution(
         SIDEBAR_SURFACE_ID,
         "Banana Workspace",
         UiSlot::Left,
         10,
-        UiChrome::Bleed,
         root,
     )
 }
@@ -732,22 +727,520 @@ pub(super) fn build_chat_contribution(ui: &UiState, bridge_error: Option<&str>) 
             style: UiTextStyle::Small,
         });
     }
-    // The message scroll owns the remaining height, which pins the composer to
-    // the very bottom of the main area.
-    let root = UiNode::Pane {
+    let root = UiNode::Panel {
         id: "banana.home.root".into(),
-        padding: Some(16),
-        padding_bottom: Some(20),
-        gap: Some(2),
+        title: None,
+        tone: None,
         grow: true,
-        children,
+        padding: Some(16),
+        max_width: None,
+        align: None,
+        elevated: false,
+        children: vec![UiNode::Column {
+            id: "banana.body".into(),
+            gap: Some(2),
+            children,
+        }],
+    };
+    home_contribution(HOME_SURFACE_ID, "Banana Chat", UiSlot::Center, 10, root)
+}
+
+pub(super) fn build_context_contribution(
+    ui: &UiState,
+    state_status: &Value,
+    bridge_error: Option<&str>,
+) -> UiContribution {
+    let active = ui.active_session_id.clone();
+    let has_active = !active.is_empty();
+    let (workspace_id, _session_name, _preset) = session_info(ui, &active);
+    let chat = ui
+        .chats
+        .get(&active)
+        .cloned()
+        .unwrap_or_else(ChatState::default);
+    let banana_chat = ui
+        .chats
+        .get(BANANA_SINGLETON_SESSION_ID)
+        .cloned()
+        .unwrap_or_else(ChatState::default);
+    let state = state_kind(state_status);
+    let thought = string_field(state_status, "thought").unwrap_or_default();
+    let workspace_label = workspace_name(ui, workspace_id.as_deref())
+        .or_else(|| workspace_id.clone())
+        .unwrap_or_else(|| "—".into());
+    let selected_tab = match ui.context_tab.as_str() {
+        "context" => "context",
+        "tools" => "tools",
+        _ => "session",
+    };
+
+    let mut children = vec![UiNode::Row {
+        id: "banana.context.header".into(),
+        gap: Some(2),
+        children: vec![
+            UiNode::Text {
+                id: "banana.context.title".into(),
+                text: "Context".into(),
+                style: UiTextStyle::Heading,
+            },
+            UiNode::Spacer {
+                id: "banana.context.header.spacer".into(),
+                size: None,
+                grow: true,
+            },
+            UiNode::Badge {
+                id: "banana.context.agent_state".into(),
+                text: truncate_bytes(&state, 40),
+                tone: tone_for_banana_state(&state),
+            },
+        ],
+    }];
+    children.push(UiNode::Divider {
+        id: "banana.context.divider.top".into(),
+    });
+    children.push(UiNode::Tabs {
+        id: "banana.context.tabs".into(),
+        tabs: vec![
+            UiTab {
+                id: "banana.context.tab.session".into(),
+                label: "Session".into(),
+                icon: Some(UiIcon::Chat),
+                action: "context.tab".into(),
+                payload: Some(json!({"tab": "session"})),
+                selected: selected_tab == "session",
+                badge: None,
+                badge_tone: UiTone::Neutral,
+            },
+            UiTab {
+                id: "banana.context.tab.context".into(),
+                label: "Context".into(),
+                icon: Some(UiIcon::File),
+                action: "context.tab".into(),
+                payload: Some(json!({"tab": "context"})),
+                selected: selected_tab == "context",
+                badge: None,
+                badge_tone: UiTone::Neutral,
+            },
+            UiTab {
+                id: "banana.context.tab.tools".into(),
+                label: "Tools".into(),
+                icon: Some(UiIcon::Terminal),
+                action: "context.tab".into(),
+                payload: Some(json!({"tab": "tools"})),
+                selected: selected_tab == "tools",
+                badge: None,
+                badge_tone: UiTone::Neutral,
+            },
+        ],
+    });
+    match selected_tab {
+        "session" => {
+            if has_active {
+                children.push(UiNode::Card {
+                    id: "banana.context.session.panel".into(),
+                    title: None,
+                    subtitle: None,
+                    tone: None,
+                    padding: Some(12),
+                    elevation: UiElevation::Low,
+                    max_width: None,
+                    align: None,
+                    selected: false,
+                    action: None,
+                    payload: None,
+                    children: vec![UiNode::Column {
+                        id: "banana.context.session.panel.body".into(),
+                        gap: Some(1),
+                        children: vec![
+                            UiNode::SectionHeader {
+                                id: "banana.context.session.label".into(),
+                                title: "Current session".into(),
+                                icon: Some(UiIcon::Chat),
+                                trailing: None,
+                                action: None,
+                                payload: None,
+                            },
+                            UiNode::Text {
+                                id: "banana.context.session".into(),
+                                text: session_display_name(ui, &active),
+                                style: UiTextStyle::Strong,
+                            },
+                            UiNode::Text {
+                                id: "banana.context.session_id".into(),
+                                text: truncate_bytes(&active, 120),
+                                style: UiTextStyle::Small,
+                            },
+                            UiNode::Text {
+                                id: "banana.context.workspace".into(),
+                                text: format!("Workspace · {workspace_label}"),
+                                style: UiTextStyle::Small,
+                            },
+                            UiNode::Row {
+                                id: "banana.context.session.badges".into(),
+                                gap: Some(1),
+                                children: vec![
+                                    UiNode::Badge {
+                                        id: "banana.context.preset".into(),
+                                        text: "normal".into(),
+                                        tone: UiTone::Neutral,
+                                    },
+                                    UiNode::Badge {
+                                        id: "banana.context.status".into(),
+                                        text: truncate_bytes(display_status(&chat.status), 40),
+                                        tone: tone_for_chat_status(&chat.status),
+                                    },
+                                ],
+                            },
+                            UiNode::SectionHeader {
+                                id: "banana.context.tools_label".into(),
+                                title: "Capabilities".into(),
+                                icon: Some(UiIcon::Terminal),
+                                trailing: None,
+                                action: None,
+                                payload: None,
+                            },
+                            UiNode::Badge {
+                                id: "banana.context.tools".into(),
+                                text: "UI actions".into(),
+                                tone: UiTone::Info,
+                            },
+                            UiNode::Text {
+                                id: "banana.context.tools_scope".into(),
+                                text: "List, click, type, scroll, drag and screenshot actions on the Clevis UI. Gateway tools are exclusive to Super Banana."
+                                    .into(),
+                                style: UiTextStyle::Small,
+                            },
+                            UiNode::SectionHeader {
+                                id: "banana.context.history_label".into(),
+                                title: "History".into(),
+                                icon: Some(UiIcon::Clock),
+                                trailing: None,
+                                action: None,
+                                payload: None,
+                            },
+                            UiNode::Text {
+                                id: "banana.context.history".into(),
+                                text: format!(
+                                    "/agent/context · {}",
+                                    message_count_label(chat.messages.len())
+                                ),
+                                style: UiTextStyle::Small,
+                            },
+                        ],
+                    }],
+                });
+            } else {
+                children.push(UiNode::Text {
+                    id: "banana.context.no_session".into(),
+                    text: "Select or create a project session to see its context here.".into(),
+                    style: UiTextStyle::Muted,
+                });
+            }
+        }
+        "context" => {
+            let position_x = state_status
+                .get("position")
+                .and_then(|position| position.get("x"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let position_y = state_status
+                .get("position")
+                .and_then(|position| position.get("y"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            children.push(UiNode::Card {
+                id: "banana.context.details.panel".into(),
+                title: None,
+                subtitle: None,
+                tone: None,
+                padding: Some(12),
+                elevation: UiElevation::Low,
+                max_width: None,
+                align: None,
+                selected: false,
+                action: None,
+                payload: None,
+                children: vec![UiNode::Column {
+                    id: "banana.context.details.body".into(),
+                    gap: Some(1),
+                    children: vec![
+                        UiNode::SectionHeader {
+                            id: "banana.context.runtime_label".into(),
+                            title: "Runtime".into(),
+                            icon: Some(UiIcon::Clock),
+                            trailing: None,
+                            action: None,
+                            payload: None,
+                        },
+                        UiNode::KeyValue {
+                            id: "banana.context.runtime_state".into(),
+                            label: "Agent state".into(),
+                            value: truncate_bytes(&state, 80),
+                            tone: tone_for_banana_state(&state),
+                        },
+                        UiNode::KeyValue {
+                            id: "banana.context.runtime_position".into(),
+                            label: "Banana position".into(),
+                            value: format!("x {position_x:.0} · y {position_y:.0}"),
+                            tone: UiTone::Neutral,
+                        },
+                        UiNode::SectionHeader {
+                            id: "banana.context.thought_label".into(),
+                            title: "Latest thought".into(),
+                            icon: Some(UiIcon::Sparkle),
+                            trailing: None,
+                            action: None,
+                            payload: None,
+                        },
+                        UiNode::Text {
+                            id: "banana.context.thought".into(),
+                            text: if thought.trim().is_empty() {
+                                "No active thought".into()
+                            } else {
+                                truncate_bytes(&thought, 300)
+                            },
+                            style: UiTextStyle::Small,
+                        },
+                    ],
+                }],
+            });
+        }
+        _ => {
+            children.push(UiNode::Card {
+                id: "banana.context.tools.panel".into(),
+                title: None,
+                subtitle: None,
+                tone: None,
+                padding: Some(12),
+                elevation: UiElevation::Low,
+                max_width: None,
+                align: None,
+                selected: false,
+                action: None,
+                payload: None,
+                children: vec![UiNode::Column {
+                    id: "banana.context.tools.body".into(),
+                    gap: Some(1),
+                    children: vec![
+                        UiNode::SectionHeader {
+                            id: "banana.context.tools.section".into(),
+                            title: "UI actions".into(),
+                            icon: Some(UiIcon::Terminal),
+                            trailing: Some("normal preset".into()),
+                            action: None,
+                            payload: None,
+                        },
+                        UiNode::KeyValue {
+                            id: "banana.context.tool.list".into(),
+                            label: "list".into(),
+                            value: "Enumerate interactive elements in the current window.".into(),
+                            tone: UiTone::Neutral,
+                        },
+                        UiNode::KeyValue {
+                            id: "banana.context.tool.click".into(),
+                            label: "click".into(),
+                            value: "Activate a button, row, tab or overlay.".into(),
+                            tone: UiTone::Neutral,
+                        },
+                        UiNode::KeyValue {
+                            id: "banana.context.tool.type".into(),
+                            label: "type".into(),
+                            value: "Enter text into a focused input.".into(),
+                            tone: UiTone::Neutral,
+                        },
+                        UiNode::KeyValue {
+                            id: "banana.context.tool.scroll".into(),
+                            label: "scroll".into(),
+                            value: "Scroll a surface by a delta.".into(),
+                            tone: UiTone::Neutral,
+                        },
+                        UiNode::KeyValue {
+                            id: "banana.context.tool.drag".into(),
+                            label: "drag".into(),
+                            value: "Move an overlay within the window.".into(),
+                            tone: UiTone::Neutral,
+                        },
+                        UiNode::KeyValue {
+                            id: "banana.context.tool.screenshot".into(),
+                            label: "screenshot".into(),
+                            value: "Capture the rendered window.".into(),
+                            tone: UiTone::Neutral,
+                        },
+                        UiNode::Text {
+                            id: "banana.context.tools.gateway".into(),
+                            text: "Gateway tools (clevis.*) are exclusive to Super Banana.".into(),
+                            style: UiTextStyle::Small,
+                        },
+                    ],
+                }],
+            });
+        }
+    }
+    if has_active {
+        if !chat.pending_confirmation.is_empty() {
+            let summary = pending_summary(&chat.pending_confirmation);
+            let mut pending_children = vec![UiNode::Text {
+                id: "banana.context.pending".into(),
+                text: format!("Approval needed: {}", truncate_bytes(&summary, 500)),
+                style: UiTextStyle::Small,
+            }];
+            if let Some(pending) = chat.pending_confirmation.first() {
+                pending_children.push(UiNode::ToolCallCard {
+                    id: "banana.context.tool_call".into(),
+                    name: truncate_bytes(&pending.name, 60),
+                    summary: truncate_bytes(&summary, 400),
+                    status: UiToolStatus::Pending,
+                    duration_ms: None,
+                    detail: None,
+                    action: None,
+                    payload: None,
+                });
+            }
+            children.push(UiNode::Card {
+                id: "banana.context.pending_panel".into(),
+                title: None,
+                subtitle: None,
+                tone: Some(UiTone::Warning),
+                padding: Some(10),
+                elevation: UiElevation::Flat,
+                max_width: None,
+                align: None,
+                selected: false,
+                action: None,
+                payload: None,
+                children: pending_children,
+            });
+        }
+        if let Some(error) = &chat.error {
+            children.push(error_card(
+                "banana.context.error_panel",
+                "banana.context.error",
+                format!("{}: {}", error.code, truncate_bytes(&error.message, 500)),
+                UiTone::Danger,
+                10,
+                UiElevation::Flat,
+            ));
+        }
+    }
+    children.push(UiNode::Divider {
+        id: "banana.context.divider.agent".into(),
+    });
+    children.push(UiNode::Card {
+        id: "banana.context.banana.panel".into(),
+        title: None,
+        subtitle: None,
+        tone: Some(UiTone::Info),
+        padding: Some(12),
+        elevation: UiElevation::Low,
+        max_width: None,
+        align: None,
+        selected: false,
+        action: None,
+        payload: None,
+        children: vec![UiNode::Column {
+            id: "banana.context.banana.body".into(),
+            gap: Some(1),
+            children: vec![
+                UiNode::Row {
+                    id: "banana.context.banana.header".into(),
+                    gap: Some(2),
+                    children: vec![
+                        UiNode::Text {
+                            id: "banana.context.banana.title".into(),
+                            text: "Super Banana".into(),
+                            style: UiTextStyle::Strong,
+                        },
+                        UiNode::Spacer {
+                            id: "banana.context.banana.spacer".into(),
+                            size: None,
+                            grow: true,
+                        },
+                        UiNode::Badge {
+                            id: "banana.context.banana.status".into(),
+                            text: truncate_bytes(display_status(&banana_chat.status), 40),
+                            tone: tone_for_chat_status(&banana_chat.status),
+                        },
+                    ],
+                },
+                UiNode::Text {
+                    id: "banana.context.banana.hint".into(),
+                    text: "Floating super agent in this window. Drag the banana anywhere; click it to chat."
+                        .into(),
+                    style: UiTextStyle::Small,
+                },
+                UiNode::Row {
+                    id: "banana.context.banana.actions".into(),
+                    gap: Some(1),
+                    children: vec![UiNode::Button {
+                        id: "banana.context.banana.open".into(),
+                        label: if ui.agent_expanded {
+                            "Close chat".into()
+                        } else {
+                            "Open chat".into()
+                        },
+                        action: if ui.agent_expanded {
+                            "agent.collapse".into()
+                        } else {
+                            "agent.open".into()
+                        },
+                        payload: Some(json!({"session_id": BANANA_SINGLETON_SESSION_ID})),
+                        tone: UiTone::Info,
+                        selected: false,
+                        disabled: false,
+                        compact: true,
+                    }],
+                },
+            ],
+        }],
+    });
+    if let Some(error) = state_status
+        .get("last_error")
+        .and_then(Value::as_str)
+        .filter(|error| !error.trim().is_empty())
+    {
+        children.push(UiNode::Text {
+            id: "banana.context.state_error".into(),
+            text: format!("Runtime event error: {}", truncate_bytes(error, 400)),
+            style: UiTextStyle::Small,
+        });
+    }
+    if let Some(error) = bridge_error {
+        children.push(UiNode::Text {
+            id: "banana.context.bridge_error".into(),
+            text: format!("Bridge error: {}", truncate_bytes(error, 400)),
+            style: UiTextStyle::Small,
+        });
+    }
+    children.push(UiNode::Spacer {
+        id: "banana.context.spacer".into(),
+        size: None,
+        grow: true,
+    });
+    children.push(UiNode::Text {
+        id: "banana.context.footer".into(),
+        text: "Gateway actions use Clevis grants, approval and audit.".into(),
+        style: UiTextStyle::Small,
+    });
+    let root = UiNode::Panel {
+        id: "banana.context.root".into(),
+        title: None,
+        tone: None,
+        grow: true,
+        padding: Some(16),
+        max_width: None,
+        align: None,
+        elevated: false,
+        children: vec![UiNode::Column {
+            id: "banana.context.body".into(),
+            gap: Some(2),
+            children,
+        }],
     };
     home_contribution(
-        HOME_SURFACE_ID,
-        "Banana Chat",
-        UiSlot::Center,
+        CONTEXT_SURFACE_ID,
+        "Banana Context",
+        UiSlot::Right,
         10,
-        UiChrome::Bleed,
         root,
     )
 }
@@ -1074,12 +1567,5 @@ pub(super) fn build_agent_contribution(ui: &UiState, bridge_error: Option<&str>)
         gap: Some(0),
         children,
     };
-    home_contribution(
-        AGENT_SURFACE_ID,
-        "Super Banana",
-        UiSlot::Center,
-        99,
-        UiChrome::Plain,
-        root,
-    )
+    home_contribution(AGENT_SURFACE_ID, "Super Banana", UiSlot::Center, 99, root)
 }

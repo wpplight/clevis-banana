@@ -9,7 +9,7 @@
 #   CLEVIS_ROOT=/path/to/clevis ./scripts/e2e-settings.sh
 #
 # Artifacts land in ${OUT_DIR:-artifacts/settings-page}:
-#   home-before-gear.png        home canvas with full-bleed two-column Super Banana UI + banana overlay
+#   home-before-gear.png        home canvas with three-column Super Banana UI + banana overlay
 #   settings-clean.png          settings page with NO Banana overlay/input/surface
 #   settings-general.png        General category with theme and accent controls
 #   home-after-close.png        home restored after closing settings
@@ -153,7 +153,7 @@ elements = {e.get("node_id"): e for e in data["elements"]}
 for required in ["banana.agent.entry", "banana.input", "banana.send", "banana.sidebar.avatar"]:
     assert required in elements, f"missing {required} in {sorted(elements)}"
 assert not any(str(node).startswith("banana.panel") for node in elements), sorted(elements)
-print("home canvas: two full-bleed columns and banana overlay entry present")
+print("home canvas: three-column surfaces and banana overlay entry present")
 PY
 
 "$CLEVIS" call /ui/render/r-gpui screenshot --socket "$SOCK" \
@@ -183,6 +183,7 @@ for element in elements:
     assert surface not in {
         "banana.home.sidebar",
         "banana.home",
+        "banana.home.context",
         "banana.agent",
     }, element
     assert not node.startswith("banana."), element
