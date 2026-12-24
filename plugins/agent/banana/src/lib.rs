@@ -1876,6 +1876,47 @@ mod tests {
             panic!("settings row");
         };
         assert_eq!(action, "shell.settings.open");
+        // The body grows so the project list can scroll while Settings and the
+        // footer stay pinned above the window-root Settings orb keep-out.
+        let UiNode::Pane {
+            grow,
+            padding_bottom,
+            children: body,
+            ..
+        } = find_node(&sidebar, "banana.sidebar.body").unwrap()
+        else {
+            panic!("sidebar body pane");
+        };
+        assert!(*grow);
+        assert!(padding_bottom.unwrap_or(0) >= 40);
+        let body_ids: Vec<&str> = body.iter().map(|node| node.id()).collect();
+        let scroll_index = body_ids
+            .iter()
+            .position(|id| *id == "banana.sidebar.scroll")
+            .expect("sidebar scroll");
+        let settings_index = body_ids
+            .iter()
+            .position(|id| *id == "banana.sidebar.settings")
+            .expect("sidebar settings");
+        let footer_index = body_ids
+            .iter()
+            .position(|id| *id == "banana.sidebar.footer")
+            .expect("sidebar footer");
+        assert!(scroll_index < settings_index && settings_index < footer_index);
+        let UiNode::Scroll {
+            grow: scroll_grow,
+            axis,
+            children: scroll_children,
+            ..
+        } = find_node(&sidebar, "banana.sidebar.scroll").unwrap()
+        else {
+            panic!("sidebar scroll node");
+        };
+        assert!(*scroll_grow && *axis == clevis_ui::UiScrollAxis::Vertical);
+        let scroll_json = serde_json::to_string(scroll_children).unwrap();
+        assert!(scroll_json.contains("banana.sidebar.ws.0.session.0"));
+        assert!(!scroll_json.contains("banana.sidebar.settings"));
+        assert!(!scroll_json.contains("banana.sidebar.footer"));
         assert!(matches!(
             find_node(&sidebar, "banana.sidebar.projects.header").unwrap(),
             UiNode::SectionHeader { .. }

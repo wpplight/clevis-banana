@@ -191,6 +191,9 @@ pub(super) fn build_sidebar_contribution(
     children.push(UiNode::Divider {
         id: "banana.sidebar.divider.top".into(),
     });
+    // Projects/sessions scroll inside the sidebar; header, settings and the
+    // footer stay pinned so the last list row is always scrollable into view.
+    let list_start = children.len();
     let normal_sessions = ui
         .sessions
         .iter()
@@ -322,10 +325,16 @@ pub(super) fn build_sidebar_contribution(
             UiElevation::Flat,
         ));
     }
-    children.push(UiNode::Spacer {
-        id: "banana.sidebar.spacer".into(),
-        size: None,
+    let list_children = children.split_off(list_start);
+    children.push(UiNode::Scroll {
+        id: "banana.sidebar.scroll".into(),
+        axis: UiScrollAxis::Vertical,
         grow: true,
+        children: vec![UiNode::Column {
+            id: "banana.sidebar.list".into(),
+            gap: Some(2),
+            children: list_children,
+        }],
     });
     children.push(UiNode::ListRow {
         id: "banana.sidebar.settings".into(),
@@ -355,9 +364,15 @@ pub(super) fn build_sidebar_contribution(
         max_width: None,
         align: None,
         elevated: false,
-        children: vec![UiNode::Column {
+        // A growing pane lets the list scroll shrink while the pinned footer
+        // keeps a bottom keep-out clear of the window-root Settings orb
+        // (48px orb at left 20 / bottom 20 -> 68px zone; canvas adds 72px).
+        children: vec![UiNode::Pane {
             id: "banana.sidebar.body".into(),
+            padding: None,
+            padding_bottom: Some(40),
             gap: Some(2),
+            grow: true,
             children,
         }],
     };

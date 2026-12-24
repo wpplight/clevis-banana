@@ -810,6 +810,15 @@ try:
     assert find_node(chat_surface, "banana.composer.toolbar")["type"] == "toolbar"
     assert find_node(chat_surface, "banana.messages.col")["type"] == "column"
     assert find_node(chat_surface, "banana.chat.status_line") is not None
+    sidebar_body = find_node(sidebar, "banana.sidebar.body")
+    assert sidebar_body["type"] == "pane" and sidebar_body.get("grow") is True, sidebar_body
+    assert sidebar_body.get("padding_bottom", 0) >= 40, sidebar_body
+    sidebar_scroll = find_node(sidebar, "banana.sidebar.scroll")
+    assert sidebar_scroll["type"] == "scroll" and sidebar_scroll.get("grow") is True, sidebar_scroll
+    scroll_ids = {node.get("id") for node in walk_nodes(sidebar_scroll)}
+    assert "banana.sidebar.ws.0.session.0" in scroll_ids
+    assert "banana.sidebar.settings" not in scroll_ids, "settings row must stay pinned above the orb keep-out"
+    assert "banana.sidebar.footer" not in scroll_ids, "footer must stay pinned above the orb keep-out"
     settings_row = find_node(sidebar, "banana.sidebar.settings")
     assert settings_row["type"] == "list_row" and settings_row["action"] == "shell.settings.open", settings_row
     assert find_node(sidebar, "banana.sidebar.projects.header")["type"] == "section_header"
