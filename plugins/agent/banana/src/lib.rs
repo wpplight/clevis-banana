@@ -1892,6 +1892,9 @@ mod tests {
     fn banana_direct_chat_is_served_in_the_main_conversation_column() {
         let mut ui = sample_ui();
         ui.active_session_id = BANANA_SINGLETON_SESSION_ID.into();
+        let banana_chat = ui.chats.get_mut(BANANA_SINGLETON_SESSION_ID).unwrap();
+        banana_chat.messages.clear();
+        banana_chat.status = "ready".into();
         let chat = build_chat_contribution(&ui, None);
         clevis_ui::validate_contribution(&chat).unwrap();
         assert_eq!(chat.slot, UiSlot::Center);
@@ -1900,6 +1903,7 @@ mod tests {
             "Super Banana",
             "Direct session · full Clevis control",
             "Full Clevis control",
+            "Ask Super Banana to operate Clevis",
             "banana.composer",
             "banana.input",
             "banana.send",

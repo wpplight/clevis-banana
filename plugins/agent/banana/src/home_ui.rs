@@ -591,8 +591,12 @@ pub(super) fn build_chat_contribution(ui: &UiState, bridge_error: Option<&str>) 
                 icon: Some(UiIcon::Chat),
                 title: "Start a conversation".into(),
                 description: Some(
-                    "Ask for a change in this project session. Super Banana is available from the Banana chat entry in the sidebar."
-                        .into(),
+                    if is_banana_direct {
+                        "Ask Super Banana to operate Clevis across projects, services and settings. It has full Clevis control in this direct session."
+                    } else {
+                        "Ask for a change in this project session. Super Banana is available from the Banana chat entry in the sidebar."
+                    }
+                    .into(),
                 ),
                 action_label: None,
                 action: None,
