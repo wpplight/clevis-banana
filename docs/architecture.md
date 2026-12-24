@@ -32,7 +32,7 @@ Arrows are Clevis manifest imports/RPC calls, not direct links to another plugin
 | runtime (`/agent/runtime`) | Synchronous multi-turn Agent loop over context/model/tools, session/preset scope, confirmation pause/resume/cancel (`cancel_pending`), structured status, cooperative cancellation and event dispatch to `/ui/agent-banana-state` | Domain implementations, session storage, provider SDKs, tool policy |
 | workspace (`/agent/workspace`) | Persistent workspace/session registry over `/common/storage`, normal vs banana session boundaries, fixed `banana-singleton` (`singleton_register`/`singleton_get`) | Context history, filesystem access/validation, model calls, UI |
 | banana-state (`/ui/agent-banana-state`) | Mascot state machine, cubic tween, runtime events, `status`/`event`/`fly_to`/`cancel`, no imports | Bridge publishing, chat entry, runtime orchestration, GPUI |
-| banana (`/ui/agent-banana`) | Codex three-column home (`banana.home.sidebar`/`banana.home`/`banana.home.context`), window-root `banana.agent` banana overlay, settings panel (`banana.panel`), workspace/session listing + normal-session creation, per-session preset routing, runtime/context/state coordination, UI action routing, bridge publish/remove | GPUI, image decoding/rendering, model providers, tool policy |
+| banana (`/ui/agent-banana`) | Design-system three-column home (`banana.home.sidebar`/`banana.home`/`banana.home.context` with composer, cards and context tabs), window-root `banana.agent` banana overlay, workspace/session listing + normal-session creation, per-session preset routing, runtime/context/state coordination, UI action routing, bridge publish/remove | GPUI, image decoding/rendering, model providers, tool policy |
 
 ## Crate layering
 
