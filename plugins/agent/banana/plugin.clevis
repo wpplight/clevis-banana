@@ -1,5 +1,5 @@
 plugin agent-banana 0.1.0
-description Banana super-agent coordinator owning the Codex-style three-column home UI, workspace/session sidebar, direct chat, context panel and runtime coordination
+description Banana super-agent coordinator owning the full-bleed two-column home UI, workspace/session sidebar, direct chat and runtime coordination
 mount /ui/agent-banana
 state 1
 concurrency 1
