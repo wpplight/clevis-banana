@@ -4,15 +4,15 @@
 # Requires Clevis release artifacts under CLEVIS_ROOT, X11 DISPLAY, xdotool and
 # release binaries built from this worktree.
 #
-# Covers: Codex-style three-column home surfaces (sidebar/chat/context) with
-# approved banana.svg + banana.png media, a window-resident draggable Super
-# Banana overlay whose click expands a polished follow-along chat overlay near
-# the banana, real X11 dragging/clamping/keep-out around the Settings orb,
-# real keyboard typing + Send/Enter + Esc/outside dismiss preserving the
-# conversation, normal-project-session vs banana-singleton isolation, a clean
-# settings page with every home/Banana contribution hidden, General appearance
-# (theme mode + accent) applying immediately and surviving a host restart, and
-# the settings/home round-trip restoring banana position and expansion.
+# Covers: full-bleed two-column home surfaces (sidebar/chat) with approved
+# banana.png sidebar avatar, the banana.agent overlay hidden for this round
+# (no banana pixels in the overlay keep-out), sidebar list scroll + Settings
+# keep-out above the gear orb, composer pinned to the bottom of the chat
+# column, real keyboard typing + Send in a normal session,
+# normal-project-session vs banana-singleton tool isolation, a clean settings
+# page with every home/Banana contribution hidden, General appearance (theme
+# mode + accent) applying immediately and surviving a host restart, and the
+# settings/home round-trip.
 set -eo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -118,7 +118,6 @@ screenshots = {}
 
 SIDEBAR = "banana.home.sidebar"
 CHAT = "banana.home"
-CONTEXT = "banana.home.context"
 AGENT = "banana.agent"
 
 
@@ -393,16 +392,6 @@ def visible_text(surface):
 
 def payload_text(surface):
     return json.dumps(surface["contribution"], ensure_ascii=False)
-
-
-def tab_selected(surface, tab_id):
-    tabs = find_node(surface, "banana.context.tabs")
-    if tabs is None:
-        return False
-    return any(
-        tab.get("id") == tab_id and tab.get("selected") is True
-        for tab in tabs.get("tabs", [])
-    )
 
 
 def wait_surface(surface_id, predicate, timeout=15, desc="surface condition"):
@@ -731,6 +720,19 @@ def data_uri(path, mime):
     return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
 
 
+
+def warm_overlay_pixels(image, win_w, win_h):
+    """Warm/banana-colored pixels in the bottom-left overlay keep-out area."""
+    sx = image.size[0] / win_w
+    sy = image.size[1] / win_h
+    crop = image.crop((0, int((win_h - 260) * sy), int(320 * sx), image.size[1]))
+    count = 0
+    for r, g, b in crop.getdata():
+        if r > 185 and g > 150 and r - b >= 10 and g - b >= 5 and b < 253 and r >= g - 4:
+            count += 1
+    return count
+
+
 try:
     start_host()
     grant_all()
@@ -741,7 +743,7 @@ try:
     assert info_initial.get("theme") == "black", info_initial
     save_json("renderer-info-initial.json", info_initial)
 
-    print("== home e2e 1: register workspace + normal session and verify three columns ==")
+    print("== home e2e 1: register workspace + normal session and verify two full-bleed columns ==")
     workspace = call(
         "/agent/workspace",
         "workspace_register",
@@ -765,20 +767,27 @@ try:
         and "Release checklist" in payload_text(s),
         desc="sidebar with registered workspace and session",
     )
-    chat_surface = require_surface(sync0, CHAT)
-    context_surface = require_surface(sync0, CONTEXT)
-    agent_surface = require_surface(sync0, AGENT)
+    _, chat_surface = wait_surface(
+        CHAT,
+        lambda s: find_node(s, "banana.messages") is not None
+        and find_node(s, "banana.input") is not None,
+        desc="chat surface with the normal session composer",
+    )
+    assert find_surface(sync0, "banana.home.context") is None, "right context column must be removed"
+    assert find_surface(sync0, AGENT) is None, "banana.agent overlay must be hidden this round"
     assert find_surface(sync0, "banana.panel") is None, "banana.panel should be gone"
 
     for surface, slot in [
         (sidebar, "left"),
         (chat_surface, "center"),
-        (context_surface, "right"),
     ]:
         contribution = surface["contribution"]
         assert contribution["window"] == "home", contribution["surface_id"]
         assert contribution["slot"] == slot, (contribution["surface_id"], contribution["slot"])
-        assert contribution.get("chrome") == "plain", contribution
+        assert contribution.get("chrome") == "bleed", contribution
+        root = contribution["root"]
+        assert root["type"] == "pane", root.get("type")
+        assert root.get("grow") is True, root
         text = visible_text(surface)
         for banned in ["mascot", "pet", "clicks:"]:
             assert banned not in text, (contribution["surface_id"], banned, text[:500])
@@ -810,50 +819,25 @@ try:
     assert find_node(chat_surface, "banana.composer.toolbar")["type"] == "toolbar"
     assert find_node(chat_surface, "banana.messages.col")["type"] == "column"
     assert find_node(chat_surface, "banana.chat.status_line") is not None
-    sidebar_body = find_node(sidebar, "banana.sidebar.body")
-    assert sidebar_body["type"] == "pane" and sidebar_body.get("grow") is True, sidebar_body
-    assert sidebar_body.get("padding_bottom", 0) >= 40, sidebar_body
+    sidebar_root = sidebar["contribution"]["root"]
+    assert sidebar_root.get("padding_bottom", 0) >= 84, sidebar_root
     sidebar_scroll = find_node(sidebar, "banana.sidebar.scroll")
     assert sidebar_scroll["type"] == "scroll" and sidebar_scroll.get("grow") is True, sidebar_scroll
     scroll_ids = {node.get("id") for node in walk_nodes(sidebar_scroll)}
     assert "banana.sidebar.ws.0.session.0" in scroll_ids
-    assert "banana.sidebar.settings" not in scroll_ids, "settings row must stay pinned above the orb keep-out"
-    assert "banana.sidebar.footer" not in scroll_ids, "footer must stay pinned above the orb keep-out"
+    assert "banana.sidebar.settings" not in scroll_ids
+    assert "banana.sidebar.footer" not in scroll_ids
+    chat_children = chat_surface["contribution"]["root"].get("children", [])
+    assert chat_children and chat_children[-1].get("id") == "banana.composer", chat_children[-1]
     settings_row = find_node(sidebar, "banana.sidebar.settings")
     assert settings_row["type"] == "list_row" and settings_row["action"] == "shell.settings.open", settings_row
     assert find_node(sidebar, "banana.sidebar.projects.header")["type"] == "section_header"
     assert find_node(sidebar, "banana.sidebar.ws.0.new")["type"] == "icon_button"
-    tabs = find_node(context_surface, "banana.context.tabs")
-    assert tabs["type"] == "tabs" and len(tabs.get("tabs", [])) == 3, tabs
-    assert [tab["id"] for tab in tabs["tabs"]] == [
-        "banana.context.tab.session",
-        "banana.context.tab.context",
-        "banana.context.tab.tools",
-    ]
-    assert tabs["tabs"][0].get("selected") is True
-    assert "UI tools only" not in payload_text(context_surface)
-    assert "UI actions" in payload_text(context_surface)
     assert node_field(chat_surface, "banana.chat.preset") == "normal"
     assert "Release checklist" in payload_text(chat_surface)
     assert "banana.agent.input" not in payload_text(chat_surface), "banana floating input leaked into center"
-    assert "banana-singleton" in payload_text(context_surface)
-    assert "Super Banana" in payload_text(context_surface)
-
-    agent_root = agent_surface["contribution"]["root"]
-    assert agent_root["type"] == "column" and agent_root["id"] == "banana.agent.root", agent_root
-    entry = find_node(agent_surface, "banana.agent.entry")
-    assert entry["type"] == "overlay", entry.get("type")
-    assert entry["action"] == "session.banana", entry
-    assert entry["anchor"] == "bottom_left", entry
-    assert (entry["x"], entry["y"], entry["width"], entry["height"]) == (96, 10, 120, 102), entry
-    assert entry.get("follow") is None and entry.get("dismiss_action") is None, entry
-    art = find_node(agent_surface, "banana.agent.art")
-    assert art["type"] == "svg" and art["src"] == expected_svg, art.get("type")
-    assert "super banana" in visible_text(agent_surface)
-    for banned in ["mascot", "pet", "clicks"]:
-        assert banned not in visible_text(agent_surface), banned
-    assert find_node(agent_surface, "banana.agent.chat") is None, "chat overlay should start collapsed"
-    assert find_node(agent_surface, "banana.agent.input") is None
+    assert "UI tools only" not in payload_text(chat_surface)
+    assert "UI actions" in payload_text(chat_surface)
 
     initial_status = wait_status(
         lambda s: s.get("published") is True
@@ -867,41 +851,34 @@ try:
         and any(x.get("id") == "ws-demo-s1" for x in s.get("sessions", [])),
         desc="published status with normal active session and collapsed banana",
     )
-    assert sorted(initial_status.get("surfaces", [])) == sorted([SIDEBAR, CHAT, CONTEXT, AGENT])
+    assert sorted(initial_status.get("surfaces", [])) == sorted([SIDEBAR, CHAT])
     save_json("status-initial.json", initial_status)
     save_json("surface-sidebar-initial.json", sidebar)
     save_json("surface-home-initial.json", chat_surface)
-    save_json("surface-context-initial.json", context_surface)
-    save_json("surface-agent-initial.json", agent_surface)
 
     elements_initial = wait_elements(
         lambda elements: element_for(elements, SIDEBAR, "banana.sidebar.avatar") is not None
         and element_for(elements, SIDEBAR, "banana.sidebar.ws.0.session.0") is not None
-        and element_for(elements, AGENT, "banana.agent.entry") is not None
         and element_for(elements, CHAT, "banana.input") is not None
-        and element_for(elements, CHAT, "banana.send") is not None,
+        and element_for(elements, CHAT, "banana.send") is not None
+        and not any(str(e.get("node_id", "")).startswith("banana.agent") for e in elements),
         desc="initial home interactive elements",
     )
-    assert element_for(elements_initial, AGENT, "banana.agent.entry")["kind"] == "overlay"
     assert element_for(elements_initial, CHAT, "banana.input")["kind"] == "text_input"
     save_json("elements-initial.json", {"elements": elements_initial})
     wait_surface_synced(CHAT, "banana.input")
-    wait_surface_synced(AGENT, "banana.agent.entry")
     window, win_w, win_h = find_window()
     run("xdotool", "windowfocus", "--sync", window, delay=0.2)
 
     # Trigger a hover repaint so any asynchronously decoded SVG media paints.
     run("xdotool", "mousemove", "--window", window, int(win_w * 0.5), int(win_h * 0.5), delay=0.1)
     run("xdotool", "mousemove", "--window", window, int(win_w - 423), 213, delay=0.5)
-    deadline = time.time() + 6
-    while time.time() < deadline:
-        image_initial, stats_initial = screenshot("01-home-initial.png")
-        if stats_initial["yellow_banana_pixels"] > 600:
-            break
-        time.sleep(0.15)
+    time.sleep(0.3)
+    image_initial, stats_initial = screenshot("01-home-initial.png")
     assert stats_initial["width"] >= 800 and stats_initial["height"] >= 500, stats_initial
     assert stats_initial["non_black"] > 20000, stats_initial
-    assert stats_initial["yellow_banana_pixels"] > 600, stats_initial
+    overlay_warm = warm_overlay_pixels(image_initial, win_w, win_h)
+    assert overlay_warm < 40, f"banana overlay should be hidden: {overlay_warm}"
     assert stats_initial["magenta_pixels"] <= 5, stats_initial
     corner_sum = sum(image_initial.getpixel((2, 2)))
     accent_pixels = sum(
@@ -912,46 +889,10 @@ try:
     assert corner_sum < 90, f"home canvas should be dark: corner={corner_sum}"
     assert stats_initial["mean_luma"] < 90, stats_initial
     assert accent_pixels > 150, f"home should show blue accent pixels: {accent_pixels}"
-    bbox_initial = banana_bbox(image_initial)
-    initial_center = to_window(
-        (bbox_initial["center_x"], bbox_initial["center_y"]),
-        image_initial,
-        win_w,
-        win_h,
-    )
     print(
-        f"home initial: three columns; banana pixels={stats_initial['yellow_banana_pixels']} "
-        f"bbox={bbox_initial} center_window=({initial_center[0]:.0f},{initial_center[1]:.0f}) "
+        f"home initial: two full-bleed columns, banana overlay hidden (warm={overlay_warm}); "
         f"corner={corner_sum} accent_px={accent_pixels}"
     )
-
-    print("== home e2e 1b: context tabs switch with real renderer clicks ==")
-    wait_surface_synced(CONTEXT, "banana.context.tab.session")
-    click_node("banana.context.tab.tools")
-    wait_surface(
-        CONTEXT,
-        lambda s: find_node(s, "banana.context.tools.panel") is not None
-        and tab_selected(s, "banana.context.tab.tools"),
-        desc="context tools tab selected",
-    )
-    wait_surface_synced(CONTEXT, "banana.context.tab.tools")
-    click_node("banana.context.tab.context")
-    wait_surface(
-        CONTEXT,
-        lambda s: find_node(s, "banana.context.details.panel") is not None
-        and tab_selected(s, "banana.context.tab.context"),
-        desc="context runtime tab selected",
-    )
-    wait_surface_synced(CONTEXT, "banana.context.tab.context")
-    click_node("banana.context.tab.session")
-    wait_surface(
-        CONTEXT,
-        lambda s: find_node(s, "banana.context.session.panel") is not None
-        and tab_selected(s, "banana.context.tab.session"),
-        desc="context session tab restored",
-    )
-    wait_surface_synced(CONTEXT, "banana.context.tab.session")
-    print("context tabs: Session/Context/Tools switch via real renderer clicks")
 
     print("== home e2e 2: normal session center composer with real keyboard + Send ==")
     wait_elements(
@@ -1006,310 +947,7 @@ try:
     time.sleep(0.25)
     image_after_normal, _ = screenshot("02-normal-chat.png")
 
-    print("== home e2e 3: real X11 drag moves banana without triggering a click ==")
-    image_before_drag, _ = screenshot("03-before-drag.png")
-    bbox_before_drag = banana_bbox(image_before_drag)
-    start_center = to_window(
-        (bbox_before_drag["center_x"], bbox_before_drag["center_y"]),
-        image_before_drag,
-        win_w,
-        win_h,
-    )
-    drag_dx, drag_dy = 330, -230
-    drag_window(
-        window,
-        start_center[0],
-        start_center[1],
-        start_center[0] + drag_dx,
-        start_center[1] + drag_dy,
-    )
-    time.sleep(0.7)
-    assert status().get("agent_expanded") is False, "drag must not toggle banana chat"
-    assert element_node(r_gpui_elements(), "banana.agent.input") is None
-    image_after_drag, stats_after_drag = screenshot("04-after-drag.png")
-    bbox_after_drag = banana_bbox(image_after_drag)
-    moved_x = bbox_after_drag["center_x"] - bbox_before_drag["center_x"]
-    moved_y = bbox_after_drag["center_y"] - bbox_before_drag["center_y"]
-    scale_x = win_w / image_after_drag.size[0]
-    scale_y = win_h / image_after_drag.size[1]
-    assert moved_x * scale_x > 150, (moved_x, scale_x)
-    assert abs(moved_x * scale_x - drag_dx) < 70, (moved_x * scale_x, drag_dx)
-    assert abs(moved_y * scale_y - drag_dy) < 70, (moved_y * scale_y, drag_dy)
-    save_json(
-        "drag-1.json",
-        {
-            "before_bbox": bbox_before_drag,
-            "after_bbox": bbox_after_drag,
-            "delta_window": [moved_x * scale_x, moved_y * scale_y],
-        },
-    )
-    print(f"drag 1: moved window delta=({moved_x * scale_x:.0f},{moved_y * scale_y:.0f}), chat stayed collapsed")
-
-    print("== home e2e 4: click at new position expands chat beside banana, autofocus + Enter send ==")
-    click_center = to_window(
-        (bbox_after_drag["center_x"], bbox_after_drag["center_y"]),
-        image_after_drag,
-        win_w,
-        win_h,
-    )
-    click_window(window, click_center[0], click_center[1])
-    expanded_status = wait_status(
-        lambda s: s.get("agent_expanded") is True
-        and s.get("active_session_id") == "ws-demo-s1"
-        and s.get("chat", {}).get("session_id") == "banana-singleton"
-        and s.get("chat", {}).get("preset") == "banana",
-        desc="banana click expanded floating chat while normal session stays active",
-    )
-    sync_agent, agent_expanded = wait_surface(
-        AGENT,
-        lambda s: find_node(s, "banana.agent.chat") is not None
-        and find_node(s, "banana.agent.input") is not None,
-        desc="agent surface with follow chat overlay",
-    )
-    chat_overlay = find_node(agent_expanded, "banana.agent.chat")
-    assert chat_overlay["type"] == "overlay", chat_overlay
-    assert chat_overlay.get("follow") == "banana.agent.entry", chat_overlay
-    assert chat_overlay.get("dismiss_action") == "agent.collapse", chat_overlay
-    assert chat_overlay.get("action") is None, chat_overlay
-    assert (chat_overlay["width"], chat_overlay["height"]) == (380, 392), chat_overlay
-    agent_input = find_node(agent_expanded, "banana.agent.input")
-    assert agent_input["action"] == "agent.send", agent_input
-    assert agent_input["change_action"] == "agent.draft", agent_input
-    assert agent_input.get("autofocus") is True, agent_input
-    assert agent_input.get("escape_action") == "agent.collapse", agent_input
-    assert find_node(agent_expanded, "banana.agent.chat.panel").get("elevated") is True
-    save_json("status-expanded.json", expanded_status)
-    save_json("surface-agent-expanded.json", agent_expanded)
-
-    wait_elements(
-        lambda elements: element_for(elements, AGENT, "banana.agent.input") is not None
-        and element_for(elements, AGENT, "banana.agent.input").get("value") in ("", None),
-        desc="floating chat input present and focused",
-    )
-    x_type("hello floating banana")
-    wait_elements(
-        lambda elements: element_for(elements, AGENT, "banana.agent.input") is not None
-        and element_for(elements, AGENT, "banana.agent.input").get("value") == "hello floating banana",
-        desc="floating chat input received real keyboard input via autofocus",
-    )
-    image_expanded, stats_expanded = screenshot("05-expanded-near-banana.png")
-    assert stats_expanded["yellow_banana_pixels"] > 600, stats_expanded
-    bbox_expanded = banana_bbox(image_expanded)
-    assert abs(bbox_expanded["center_x"] - bbox_after_drag["center_x"]) < 8, (
-        bbox_expanded,
-        bbox_after_drag,
-    )
-    diff_expanded, mask_expanded = diff_stats(image_after_drag, image_expanded)
-    assert diff_expanded["count"] > 1500, diff_expanded
-    near_banana_box = (
-        max(0, int(bbox_expanded["right"])),
-        max(0, int(bbox_expanded["top"] - 420)),
-        min(image_expanded.size[0], int(bbox_expanded["right"] + 430)),
-        min(image_expanded.size[1], int(bbox_expanded["bottom"] + 80)),
-    )
-    near_count = region_diff(mask_expanded, near_banana_box)
-    assert near_count > 1200, (near_count, near_banana_box, diff_expanded)
-    old_box = (
-        0,
-        max(0, image_expanded.size[1] - 230),
-        90,
-        image_expanded.size[1],
-    )
-    old_count = region_diff(mask_expanded, old_box)
-    assert old_count < 300, (old_count, old_box)
-    save_json(
-        "expand-near-banana.json",
-        {
-            "diff": diff_expanded,
-            "near_box": near_banana_box,
-            "near_count": near_count,
-            "old_count": old_count,
-        },
-    )
-    x_key("Return")
-    banana_done = wait_banana_chat(
-        lambda current, chat: chat.get("status") == "completed"
-        and chat.get("error") is None
-        and chat.get("pending_confirmation") == []
-        and any(m.get("role") == "user" and m.get("text") == "hello floating banana" for m in chat.get("messages", []))
-        and any(m.get("role") == "assistant" and m.get("text") == "mock: completed" for m in chat.get("messages", [])),
-        desc="floating banana chat Enter send completion",
-    )
-    assert banana_done.get("active_session_id") == "ws-demo-s1", banana_done
-    banana_entries2 = call("/agent/context", "history", {"session_id": "banana-singleton"})["entries"]
-    assert any(e["role"] == "user" and e["content"] == "hello floating banana" for e in banana_entries2), banana_entries2
-    assert all(e.get("preset") == "banana" for e in banana_entries2), banana_entries2
-    assert all(e.get("content") != "hello project session" for e in banana_entries2), banana_entries2
-    normal_entries2 = call("/agent/context", "history", {"session_id": "ws-demo-s1"})["entries"]
-    assert all(e.get("content") != "hello floating banana" for e in normal_entries2), normal_entries2
-    _, agent_with_reply = wait_surface(
-        AGENT,
-        lambda s: "hello floating banana" in payload_text(s)
-        and "mock: completed" in payload_text(s)
-        and node_field(s, "banana.agent.status") == "Completed",
-        desc="floating chat surface with reply and friendly status",
-    )
-    save_json("status-banana-done.json", banana_done)
-    save_json("history-banana.json", banana_entries2)
-    save_json("history-normal-after-banana.json", normal_entries2)
-    save_json("surface-agent-with-reply.json", agent_with_reply)
-    time.sleep(0.25)
-    image_with_reply, _ = screenshot("06-banana-reply.png")
-    print("floating chat: expanded beside dragged banana, autofocused, Enter sent to banana-singleton")
-
-    print("== home e2e 5: dragging expanded banana keeps chat open and follows ==")
-    bbox_before_follow = banana_bbox(image_with_reply)
-    follow_start = to_window(
-        (bbox_before_follow["center_x"], bbox_before_follow["center_y"]),
-        image_with_reply,
-        win_w,
-        win_h,
-    )
-    follow_dx, follow_dy = -150, -60
-    drag_window(
-        window,
-        follow_start[0],
-        follow_start[1],
-        follow_start[0] + follow_dx,
-        follow_start[1] + follow_dy,
-    )
-    time.sleep(0.7)
-    follow_status = wait_status(
-        lambda s: s.get("agent_expanded") is True,
-        desc="expanded state preserved while dragging banana",
-    )
-    image_followed, _ = screenshot("07-followed-chat.png")
-    bbox_followed = banana_bbox(image_followed)
-    follow_moved_x = (
-        bbox_followed["center_x"] - bbox_before_follow["center_x"]
-    ) * win_w / image_followed.size[0]
-    follow_moved_y = (
-        bbox_followed["center_y"] - bbox_before_follow["center_y"]
-    ) * win_h / image_followed.size[1]
-    assert abs(follow_moved_x - follow_dx) < 70, (follow_moved_x, follow_dx)
-    assert abs(follow_moved_y - follow_dy) < 70, (follow_moved_y, follow_dy)
-    wait_elements(
-        lambda elements: element_for(elements, AGENT, "banana.agent.input") is not None,
-        desc="floating chat input still present after follow drag",
-    )
-    # Input focus stays on the floating composer; use the Send button path too.
-    x_type("after drag")
-    wait_elements(
-        lambda elements: element_for(elements, AGENT, "banana.agent.input") is not None
-        and element_for(elements, AGENT, "banana.agent.input").get("value") == "after drag",
-        desc="floating input still receives keyboard after follow drag",
-    )
-    click_element(AGENT, "banana.agent.send")
-    banana_after_drag = wait_banana_chat(
-        lambda current, chat: chat.get("status") == "completed"
-        and any(m.get("role") == "user" and m.get("text") == "after drag" for m in chat.get("messages", []))
-        and any(m.get("role") == "assistant" and m.get("text") == "mock: completed" for m in chat.get("messages", [])),
-        desc="floating chat Send button sent drafted text after drag",
-    )
-    assert banana_after_drag.get("active_session_id") == "ws-demo-s1"
-    save_json("status-after-follow-drag.json", banana_after_drag)
-    save_json(
-        "follow-drag.json",
-        {
-            "delta_window": [follow_moved_x, follow_moved_y],
-            "status": follow_status.get("agent_expanded"),
-            "before_bbox": bbox_before_follow,
-            "after_bbox": bbox_followed,
-        },
-    )
-    print(f"follow drag: delta=({follow_moved_x:.0f},{follow_moved_y:.0f}), chat stayed open and followed")
-
-    print("== home e2e 6: outside click and Esc collapse while conversation is retained ==")
-    # Click well outside the chat/banana (center of the main column header area).
-    outside_x = win_w * 0.55
-    outside_y = 110
-    click_window(window, outside_x, outside_y)
-    wait_status(lambda s: s.get("agent_expanded") is False, desc="outside click collapsed banana chat")
-    wait_elements(
-        lambda elements: element_for(elements, AGENT, "banana.agent.input") is None
-        and element_for(elements, AGENT, "banana.agent.entry") is not None,
-        desc="floating chat input hidden after outside click",
-    )
-    collapsed_messages = status()["chat"].get("messages", [])
-    assert any(m.get("text") == "hello floating banana" for m in collapsed_messages), collapsed_messages
-    assert any(m.get("text") == "after drag" for m in collapsed_messages), collapsed_messages
-    image_collapsed, _ = screenshot("08-collapsed-retained.png")
-
-    bbox_collapsed = banana_bbox(image_collapsed)
-    reopen_center = to_window(
-        (bbox_collapsed["center_x"], bbox_collapsed["center_y"]),
-        image_collapsed,
-        win_w,
-        win_h,
-    )
-    click_window(window, reopen_center[0], reopen_center[1])
-    wait_status(lambda s: s.get("agent_expanded") is True, desc="banana click reopened retained chat")
-    _, reopened = wait_surface(
-        AGENT,
-        lambda s: find_node(s, "banana.agent.input") is not None
-        and "hello floating banana" in payload_text(s)
-        and "after drag" in payload_text(s),
-        desc="reopened floating chat retains conversation",
-    )
-    wait_elements(
-        lambda elements: element_for(elements, AGENT, "banana.agent.input") is not None
-        and element_for(elements, AGENT, "banana.agent.input").get("value") in ("", None),
-        desc="reopened floating input focused",
-    )
-    x_type("draft only")
-    wait_elements(
-        lambda elements: element_for(elements, AGENT, "banana.agent.input") is not None
-        and element_for(elements, AGENT, "banana.agent.input").get("value") == "draft only",
-        desc="draft typed before Esc",
-    )
-    x_key("Escape")
-    wait_status(lambda s: s.get("agent_expanded") is False, desc="Esc collapsed floating chat")
-    wait_elements(
-        lambda elements: element_for(elements, AGENT, "banana.agent.input") is None,
-        desc="floating input hidden after Esc",
-    )
-    escaped_chat = status()["chat"]
-    assert all(m.get("role") != "user" or m.get("text") != "draft only" for m in escaped_chat.get("messages", [])), escaped_chat
-    print("collapse: outside click + Esc hide the overlay while transcript stays in banana-singleton")
-
-    print("== home e2e 7: keep-out/bounds around Settings orb and clean settings page ==")
-    image_before_keepout, _ = screenshot("09-before-keepout.png")
-    bbox_before_keepout = banana_bbox(image_before_keepout)
-    keep_start = to_window(
-        (bbox_before_keepout["center_x"], bbox_before_keepout["center_y"]),
-        image_before_keepout,
-        win_w,
-        win_h,
-    )
-    # Drag far past the bottom-left corner; renderer clamps inside the window and
-    # keeps clear of the bottom-left Settings orb (84x84 keep-out).
-    drag_window(window, keep_start[0], keep_start[1], 8, win_h - 8)
-    time.sleep(0.7)
-    image_keepout, stats_keepout = screenshot("10-keepout-clamped.png")
-    bbox_keepout = banana_bbox(image_keepout)
-    keep_left = bbox_keepout["left"] * win_w / image_keepout.size[0]
-    keep_bottom = bbox_keepout["bottom"] * win_h / image_keepout.size[1]
-    assert keep_left >= 75, (keep_left, bbox_keepout)
-    assert keep_bottom >= win_h - 80, (keep_bottom, win_h, bbox_keepout)
-    assert keep_left < 280, (keep_left, bbox_keepout)
-    save_json(
-        "keepout.json",
-        {
-            "bbox": bbox_keepout,
-            "left_window": keep_left,
-            "bottom_window": keep_bottom,
-        },
-    )
-    # Reopen the floating chat before opening settings so the round-trip proves
-    # both the dragged position and the expanded conversation are restored.
-    click_window(window, 84 + 60, win_h - 51)
-    wait_status(lambda s: s.get("agent_expanded") is True, desc="floating chat reopened at keep-out position")
-    wait_elements(
-        lambda elements: element_for(elements, AGENT, "banana.agent.input") is not None,
-        desc="floating chat input present before settings",
-    )
-    time.sleep(0.2)
-    screenshot("10b-keepout-expanded.png")
+    print("== home e2e 3: settings page opened from the gear orb is clean")
     # The gear at (44, win_h-44) must stay clickable with real X11 input.
     click_window(window, 44, win_h - 44)
     settings_elements = wait_elements(
@@ -1321,12 +959,13 @@ try:
     home_like = [
         element
         for element in settings_elements
-        if element.get("surface_id") in {SIDEBAR, CHAT, CONTEXT, AGENT}
+        if element.get("surface_id") in {SIDEBAR, CHAT, AGENT}
         or str(element.get("node_id", "")).startswith("banana.")
         or "super banana" in str(element.get("label", "")).lower()
     ]
     assert home_like == [], home_like[:5]
     assert element_node(settings_elements, "shell.settings.orb") is not None
+    assert element_node(settings_elements, "banana.agent.entry") is None
     save_json("elements-settings-clean.json", {"elements": settings_elements})
     time.sleep(0.3)
     image_settings_dark, stats_settings_dark = screenshot("11-settings-clean-dark.png")
@@ -1452,60 +1091,32 @@ try:
     save_json("elements-general-final.json", {"elements": r_gpui_elements()})
     print("general: dark/light/system + accent violet applied immediately and saved to ui-renderer config")
 
-    print("== home e2e 9: close settings restores home banana position/expansion and light theme ==")
+    print("== home e2e 9: closing settings restores the light home without any banana overlay ==")
     click_window(window, 44, win_h - 44)
     returned_elements = wait_elements(
-        lambda elements: element_for(elements, AGENT, "banana.agent.entry") is not None
-        and element_for(elements, AGENT, "banana.agent.input") is not None
-        and element_for(elements, CHAT, "banana.input") is not None
+        lambda elements: element_for(elements, CHAT, "banana.input") is not None
         and element_node(elements, "clevis.general.preview.button") is None,
         desc="home restored after closing settings",
     )
-    assert status().get("agent_expanded") is True, "expanded chat restored after settings"
+    assert not any(
+        element.get("surface_id") == AGENT
+        or str(element.get("node_id", "")).startswith("banana.agent")
+        for element in returned_elements
+    ), "banana overlay must stay hidden"
     save_json("elements-home-returned.json", {"elements": returned_elements})
-    wait_surface_synced(AGENT, "banana.agent.entry")
+    wait_surface_synced(CHAT, "banana.input")
     time.sleep(0.3)
     image_returned, stats_returned = screenshot("16-home-returned-light.png")
-    assert stats_returned["yellow_banana_pixels"] > 600, stats_returned
     assert stats_returned["magenta_pixels"] <= 5, stats_returned
     assert stats_returned["mean_luma"] > stats_settings_dark["mean_luma"] + 40, stats_returned
-    bbox_returned = banana_bbox(image_returned)
-    returned_left = bbox_returned["left"] * win_w / image_returned.size[0]
-    returned_bottom = bbox_returned["bottom"] * win_h / image_returned.size[1]
-    assert abs(returned_left - keep_left) < 20, (returned_left, keep_left)
-    assert abs(returned_bottom - keep_bottom) < 20, (returned_bottom, keep_bottom)
-    _, agent_returned = wait_surface(
-        AGENT,
-        lambda s: "hello floating banana" in payload_text(s) and "after drag" in payload_text(s),
-        desc="floating conversation preserved through settings round-trip",
-    )
-    save_json("surface-agent-returned.json", agent_returned)
-    # Still draggable after returning home.
-    returned_center = to_window(
-        (bbox_returned["center_x"], bbox_returned["center_y"]),
-        image_returned,
-        win_w,
-        win_h,
-    )
-    drag_window(window, returned_center[0], returned_center[1], returned_center[0] + 90, returned_center[1] - 70)
-    time.sleep(0.7)
-    image_returned_drag, _ = screenshot("17-home-returned-dragged.png")
-    bbox_returned_drag = banana_bbox(image_returned_drag)
-    returned_move_x = (
-        bbox_returned_drag["center_x"] - bbox_returned["center_x"]
-    ) * win_w / image_returned_drag.size[0]
-    assert returned_move_x > 40, (returned_move_x, bbox_returned_drag, bbox_returned)
-    assert status().get("agent_expanded") is True
+    # Light-theme text uses subpixel antialiasing, so only the surface/element
+    # checks (plus dark-theme pixel checks) assert the hidden overlay here.
+    assert find_surface(sync_bridge(), AGENT) is None
     save_json(
         "returned-state.json",
-        {
-            "bbox_keepout": bbox_keepout,
-            "bbox_returned": bbox_returned,
-            "bbox_after_drag": bbox_returned_drag,
-            "theme": renderer_info(),
-        },
+        {"overlay_surface_present": False, "theme": renderer_info()},
     )
-    print("settings round-trip: clean settings page, home restored with banana position/chat+light theme, still draggable")
+    print("settings round-trip: clean settings page, home restored in light theme, banana overlay hidden")
 
     print("== home e2e 10: host restart keeps General appearance; direct settings launch is clean ==")
     stop_host()
@@ -1543,7 +1154,7 @@ try:
     restart_banana_like = [
         element
         for element in restart_settings_elements
-        if element.get("surface_id") in {SIDEBAR, CHAT, CONTEXT, AGENT}
+        if element.get("surface_id") in {SIDEBAR, CHAT, AGENT}
         or str(element.get("node_id", "")).startswith("banana.")
     ]
     assert restart_banana_like == [], restart_banana_like[:5]
@@ -1565,8 +1176,9 @@ try:
     screenshot("19-restart-general-light-violet.png")
     click_window(window, 44, win_h - 44)
     wait_elements(
-        lambda elements: element_for(elements, AGENT, "banana.agent.entry") is not None
-        and element_for(elements, CHAT, "banana.input") is not None,
+        lambda elements: element_for(elements, CHAT, "banana.input") is not None
+        and element_node(elements, "clevis.general.preview.button") is None
+        and not any(str(e.get("node_id", "")).startswith("banana.agent") for e in elements),
         desc="home restored after restart settings",
     )
     wait_status(
@@ -1576,18 +1188,14 @@ try:
     )
     run("xdotool", "mousemove", "--window", window, int(win_w * 0.5), int(win_h * 0.5), delay=0.1)
     run("xdotool", "mousemove", "--window", window, int(win_w - 423), 213, delay=0.5)
-    deadline = time.time() + 6
-    while time.time() < deadline:
-        restart_home_image, restart_home_stats = screenshot("20-restart-home-light.png")
-        if restart_home_stats["yellow_banana_pixels"] > 600:
-            break
-        time.sleep(0.15)
-    assert restart_home_stats["yellow_banana_pixels"] > 600, restart_home_stats
+    time.sleep(0.3)
+    restart_home_image, restart_home_stats = screenshot("20-restart-home-light.png")
+    assert find_surface(sync_bridge(), AGENT) is None
     assert restart_home_stats["magenta_pixels"] <= 5, restart_home_stats
     assert restart_home_stats["mean_luma"] > stats_settings_dark["mean_luma"] + 40, restart_home_stats
     print(
         f"restart: persisted light+violet; home luma={restart_home_stats['mean_luma']} "
-        f"banana={restart_home_stats['yellow_banana_pixels']}; direct-settings clean"
+        f"banana overlay hidden; direct-settings clean"
     )
 
     save_json("screenshots.json", screenshots)
