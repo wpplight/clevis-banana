@@ -223,6 +223,7 @@ def grant_all():
         ("agent-banana", "/ui/agent-banana-state"),
         ("agent-banana", "/ui/bridge"),
         ("agent-banana", "/agent/model"),
+        ("agent-banana", "/common/storage"),
         ("agent-model", "/common/storage"),
         ("agent-model", "/ui/agent-banana-state"),
     ]:

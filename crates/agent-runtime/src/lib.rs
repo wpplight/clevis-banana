@@ -286,6 +286,8 @@ pub fn run_agent_loop<C: ContextPort, M: ModelPort, T: ToolsPort, B: BananaPort>
                 tool_call_id: Some(call.id.clone()),
                 tool_calls: None,
                 is_error: Some(true),
+
+                images: None,
             };
             if let Err(error) = context.append(append) {
                 let state = RunState::new(session_id, effective_goal, preset);
@@ -350,6 +352,8 @@ pub fn run_agent_loop<C: ContextPort, M: ModelPort, T: ToolsPort, B: BananaPort>
                 tool_call_id: Some(call.id.clone()),
                 tool_calls: None,
                 is_error: Some(true),
+
+                images: None,
             };
             if let Err(error) = context.append(append) {
                 let state = RunState::new(session_id, effective_goal, preset);
@@ -372,6 +376,7 @@ pub fn run_agent_loop<C: ContextPort, M: ModelPort, T: ToolsPort, B: BananaPort>
             tool_call_id: None,
             tool_calls: None,
             is_error: None,
+            images: request.images.clone(),
         };
         if let Err(error) = context.append(append) {
             let state = RunState::new(session_id, effective_goal, preset);
@@ -580,6 +585,8 @@ pub fn run_agent_loop<C: ContextPort, M: ModelPort, T: ToolsPort, B: BananaPort>
                 tool_call_id: None,
                 tool_calls: None,
                 is_error: None,
+
+                images: None,
             };
             if let Err(error) = context.append(append) {
                 return fail_with_event(
@@ -624,6 +631,8 @@ pub fn run_agent_loop<C: ContextPort, M: ModelPort, T: ToolsPort, B: BananaPort>
             tool_call_id: None,
             tool_calls: Some(calls.clone()),
             is_error: None,
+
+            images: None,
         };
         if let Err(error) = context.append(append) {
             return fail_with_event(
@@ -840,6 +849,8 @@ impl<C: ContextPort, T: ToolsPort, B: BananaPort> ExecuteContext<'_, C, T, B> {
                         tool_call_id: Some(call.id.clone()),
                         tool_calls: None,
                         is_error: Some(false),
+
+                        images: None,
                     };
                     if let Err(error) = self.context.append(append) {
                         return Ok(ExecuteOutcome::Stopped {
@@ -882,6 +893,8 @@ impl<C: ContextPort, T: ToolsPort, B: BananaPort> ExecuteContext<'_, C, T, B> {
                         tool_call_id: Some(call.id.clone()),
                         tool_calls: None,
                         is_error: Some(true),
+
+                        images: None,
                     };
                     if let Err(append_error) = self.context.append(append) {
                         return Ok(ExecuteOutcome::Stopped {
@@ -1218,7 +1231,22 @@ fn build_chat_request(
     for entry in entries {
         match entry.role {
             ContextRole::System => messages.push(ChatMessage::system(entry.content.clone())),
-            ContextRole::User => messages.push(ChatMessage::user(entry.content.clone())),
+            ContextRole::User => {
+                let mut message = ChatMessage::user(entry.content.clone());
+                if let Some(images) = &entry.images {
+                    message.images = images
+                        .iter()
+                        .map(|image| agent_model::ImagePart {
+                            key: image.key.clone(),
+                            mime: image.mime.clone(),
+                            width: image.width,
+                            height: image.height,
+                            data: None,
+                        })
+                        .collect();
+                }
+                messages.push(message);
+            }
             ContextRole::Assistant => {
                 if let Some(calls) = entry.tool_calls.as_ref().filter(|calls| !calls.is_empty()) {
                     let tool_calls = calls
@@ -1602,6 +1630,7 @@ mod tests {
             provider: None,
             model: None,
             reasoning_effort: None,
+            images: None,
         }
     }
 
@@ -1618,6 +1647,7 @@ mod tests {
             provider: None,
             model: None,
             reasoning_effort: None,
+            images: None,
         }
     }
 
@@ -1800,6 +1830,8 @@ mod tests {
                 provider: None,
                 model: None,
                 reasoning_effort: None,
+
+                images: None,
             })
             .unwrap();
         assert_eq!(cancelled.status, RunStatus::Cancelled);
@@ -2663,6 +2695,8 @@ mod tests {
             tool_call_id: None,
             tool_calls: None,
             is_error: None,
+
+            images: None,
         });
         let history_one = history(&store, "s-prefix");
         let request_one = build_chat_request(
@@ -2718,6 +2752,8 @@ mod tests {
             tool_call_id: None,
             tool_calls: None,
             is_error: None,
+
+            images: None,
         });
         store.append(ContextAppendRequest {
             session_id: "s-prefix".into(),
@@ -2728,6 +2764,8 @@ mod tests {
             tool_call_id: None,
             tool_calls: None,
             is_error: None,
+
+            images: None,
         });
         let history_two = history(&store, "s-prefix");
         let request_two = build_chat_request(

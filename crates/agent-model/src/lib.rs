@@ -57,9 +57,10 @@ pub use registry::{ProviderListResponse, ProviderRegistry, ProviderSummary};
 pub use sse::{SseEvent, SseParser};
 pub use types::{
     CancelToken, ChatMessage, ChatRequest, ChatResponse, ContentBlock, FinishReason,
-    GenerationOptions, ReasoningOptions, ResolvedGeneration, ResponseFormat, Role, StreamEvent,
-    TokenUsage, ToolCall, ToolChoice, ToolDefinition,
+    GenerationOptions, ImagePart, ReasoningOptions, ResolvedGeneration, ResponseFormat, Role,
+    StreamEvent, TokenUsage, ToolCall, ToolChoice, ToolDefinition,
 };
+pub use wire::{base64_decode, base64_encode};
 
 use agent_contracts::{ModelRequest, ModelResponse};
 

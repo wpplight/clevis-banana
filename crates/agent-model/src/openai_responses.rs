@@ -29,6 +29,7 @@ impl WireAdapter for OpenAiResponsesAdapter {
         api_key: Option<&SecretString>,
     ) -> Result<PreparedRequest, ProviderError> {
         let model = resolve_model(config, request)?;
+        crate::wire::ensure_vision_supported(config, &model, &request.messages)?;
         let mut defaults = vec![
             ("content-type".to_string(), "application/json".to_string()),
             (
@@ -77,11 +78,18 @@ impl WireAdapter for OpenAiResponsesAdapter {
                 }
                 Role::User => {
                     let text = message.content.clone().unwrap_or_default();
-                    if !text.is_empty() {
-                        input.push(json!({
-                            "role": "user",
-                            "content": [{"type": "input_text", "text": text}]
-                        }));
+                    if !text.is_empty() || !message.images.is_empty() {
+                        let mut parts = Vec::new();
+                        if !text.is_empty() {
+                            parts.push(json!({"type": "input_text", "text": text}));
+                        }
+                        for image in &message.images {
+                            parts.push(json!({
+                                "type": "input_image",
+                                "image_url": crate::wire::image_data_uri(image)?,
+                            }));
+                        }
+                        input.push(json!({"role": "user", "content": parts}));
                     }
                 }
                 Role::Assistant => {
@@ -1314,5 +1322,63 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(error.code, ProviderErrorCode::ContextWindowExceeded);
+    }
+}
+
+#[cfg(test)]
+mod image_payload_tests {
+    use super::*;
+    use crate::config::{ProviderConfig, ProviderKind, SecretString};
+    use crate::types::{ChatMessage, ImagePart};
+    fn config() -> ProviderConfig {
+        ProviderConfig {
+            kind: ProviderKind::OpenAiResponses,
+            base_url: Some("http://127.0.0.1:9/v1".into()),
+            api_key: Some(SecretString::new("sk-test")),
+            model: Some("gpt-vision".into()),
+            ..ProviderConfig::default()
+        }
+    }
+    fn image_request() -> ChatRequest {
+        let mut message = ChatMessage::user("describe this");
+        message.images = vec![ImagePart::new("img-1.png", "image/png", vec![1, 2, 3, 4])];
+        ChatRequest {
+            messages: vec![message],
+            ..ChatRequest::default()
+        }
+    }
+    #[test]
+    fn sends_input_image_uri_and_rejects_non_vision_configuration() {
+        let adapter = OpenAiResponsesAdapter;
+        let cfg = config();
+        let prepared = adapter
+            .build_request(&cfg, &image_request(), false, cfg.api_key.as_ref())
+            .unwrap();
+        let body: Value = serde_json::from_slice(&prepared.body).unwrap();
+        let content = &body["input"][0]["content"];
+        assert_eq!(content[0]["type"], "input_text");
+        assert_eq!(content[1]["type"], "input_image");
+        assert_eq!(content[1]["image_url"], "data:image/png;base64,AQIDBA==");
+        let mut no_vision = config();
+        no_vision.model_capabilities.insert(
+            "gpt-vision".into(),
+            crate::capabilities::ModelCapabilityOverride {
+                vision: Some(false),
+                ..Default::default()
+            },
+        );
+        let error = adapter
+            .build_request(
+                &no_vision,
+                &image_request(),
+                false,
+                no_vision.api_key.as_ref(),
+            )
+            .unwrap_err();
+        assert!(
+            error.message.contains("does not support image input"),
+            "{}",
+            error.message
+        );
     }
 }

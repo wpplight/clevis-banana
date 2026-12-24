@@ -20,6 +20,46 @@ import /agent/model 1 {
   rpc config_get(bytes) -> bytes
   rpc config_set(bytes) -> bytes
   rpc stream_state(bytes) -> bytes
+  rpc image_store(bytes) -> bytes
+  rpc test(bytes) -> bytes
+}
+
+struct StoragePutRequest {
+  path: string
+  key: string
+  payload: bytes
+}
+
+struct StorageGetRequest {
+  path: string
+  key: string
+}
+
+struct StorageGetResponse {
+  found: bool
+  payload: bytes
+}
+
+struct StorageDeleteRequest {
+  path: string
+  key: string
+}
+
+struct StorageListRequest {
+  path: string
+  prefix: string
+}
+
+struct StorageListResponse {
+  keys: list<string>
+}
+
+import /common/storage 1 optional {
+  description Shared path-mapped storage service used for clipboard image attachments
+  rpc put(StoragePutRequest) -> bool
+  rpc get(StorageGetRequest) -> StorageGetResponse
+  rpc delete(StorageDeleteRequest) -> bool
+  rpc list(StorageListRequest) -> StorageListResponse
 }
 
 import /agent/context 1 {

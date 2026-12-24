@@ -51,8 +51,60 @@ fn status_icon_and_tone(status: &str) -> (UiIcon, UiTone) {
     }
 }
 
-fn bubble_card(id: &str, text: &str, role: &str, max_width: u16, padding: u8) -> UiNode {
+fn bubble_card_with_images(
+    id: &str,
+    text: &str,
+    role: &str,
+    images: &[ChatImageView],
+    max_width: u16,
+    padding: u8,
+) -> UiNode {
     let is_user = role == "user";
+    let mut children = Vec::new();
+    if !text.trim().is_empty() {
+        if is_user {
+            children.push(UiNode::Text {
+                id: format!("{id}.text"),
+                text: truncate_bytes(text, MAX_UI_MESSAGE_BYTES),
+                style: UiTextStyle::Body,
+            });
+        } else {
+            children.push(UiNode::Markdown {
+                id: format!("{id}.markdown"),
+                text: truncate_bytes(text, MAX_UI_MESSAGE_BYTES),
+                compact: true,
+                reasoning: None,
+                reasoning_ms: None,
+            });
+        }
+    }
+    for (index, image) in images.iter().enumerate() {
+        if let Some(uri) = image.data_uri.as_deref() {
+            children.push(UiNode::Image {
+                id: format!("{id}.image.{index}"),
+                src: uri.to_string(),
+                alt: Some("Attached image".into()),
+                fit: UiImageFit::Contain,
+                width: Some(240),
+                height: Some(160),
+                action: None,
+                payload: None,
+            });
+        } else {
+            children.push(UiNode::Text {
+                id: format!("{id}.image.{index}"),
+                text: format!("[image {}]", truncate_bytes(&image.key, 60)),
+                style: UiTextStyle::Small,
+            });
+        }
+    }
+    if children.is_empty() {
+        children.push(UiNode::Text {
+            id: format!("{id}.text"),
+            text: truncate_bytes(text, MAX_UI_MESSAGE_BYTES),
+            style: UiTextStyle::Body,
+        });
+    }
     UiNode::Card {
         id: id.into(),
         title: None,
@@ -73,11 +125,58 @@ fn bubble_card(id: &str, text: &str, role: &str, max_width: u16, padding: u8) ->
         selected: false,
         action: None,
         payload: None,
-        children: vec![UiNode::Text {
-            id: format!("{id}.text"),
-            text: truncate_bytes(text, MAX_UI_MESSAGE_BYTES),
-            style: UiTextStyle::Body,
-        }],
+        children,
+    }
+}
+
+fn streaming_bubble_card(
+    id: &str,
+    stream: &model_ui::ModelStreamView,
+    max_width: u16,
+    padding: u8,
+) -> UiNode {
+    let has_reasoning = !stream.reasoning.trim().is_empty();
+    let text = if !stream.text.trim().is_empty() {
+        stream.text.clone()
+    } else if has_reasoning {
+        String::new()
+    } else {
+        String::new()
+    };
+    let mut children = Vec::new();
+    if has_reasoning {
+        children.push(UiNode::Markdown {
+            id: format!("{id}.markdown"),
+            text: truncate_bytes(&text, MAX_UI_MESSAGE_BYTES),
+            compact: true,
+            reasoning: Some(truncate_bytes(
+                stream.reasoning.trim(),
+                MAX_UI_MESSAGE_BYTES,
+            )),
+            reasoning_ms: stream.elapsed_ms.and_then(|ms| u32::try_from(ms).ok()),
+        });
+    } else {
+        children.push(UiNode::Markdown {
+            id: format!("{id}.markdown"),
+            text: truncate_bytes(&text, MAX_UI_MESSAGE_BYTES),
+            compact: true,
+            reasoning: None,
+            reasoning_ms: None,
+        });
+    }
+    UiNode::Card {
+        id: id.into(),
+        title: None,
+        subtitle: None,
+        tone: Some(UiTone::Info),
+        padding: Some(padding),
+        elevation: UiElevation::Flat,
+        max_width: Some(max_width),
+        align: Some(UiAlign::Start),
+        selected: false,
+        action: None,
+        payload: None,
+        children,
     }
 }
 
@@ -94,10 +193,11 @@ fn message_cards(
         .skip(skip)
         .enumerate()
         .map(|(index, message)| {
-            bubble_card(
+            bubble_card_with_images(
                 &format!("{prefix}.{}", index + 1),
                 &message.text,
                 &message.role,
+                &message.images,
                 max_width,
                 padding,
             )
@@ -376,6 +476,8 @@ fn model_text_input(
         disabled: false,
         autofocus,
         escape_action: None,
+        image_paste_action: None,
+        live_change: false,
     }
 }
 
@@ -389,7 +491,7 @@ fn build_model_config_scroll(ui: &UiState) -> UiNode {
         children: vec![
             UiNode::Text {
                 id: "banana.model.config.title".into(),
-                text: "Model settings".into(),
+                text: "Model provider".into(),
                 style: UiTextStyle::Heading,
             },
             UiNode::Spacer {
@@ -398,9 +500,9 @@ fn build_model_config_scroll(ui: &UiState) -> UiNode {
                 grow: true,
             },
             UiNode::Button {
-                id: "banana.model.panel.close".into(),
-                label: "Close".into(),
-                action: "model.panel.close".into(),
+                id: "banana.model.refresh_button".into(),
+                label: "Refresh".into(),
+                action: "model.refresh".into(),
                 payload: None,
                 tone: UiTone::Neutral,
                 selected: false,
@@ -438,6 +540,59 @@ fn build_model_config_scroll(ui: &UiState) -> UiNode {
             id: "banana.model.notice".into(),
             text: truncate_bytes(notice, 400),
             style: UiTextStyle::Small,
+        });
+    }
+    let default_name = model
+        .default_provider
+        .as_deref()
+        .or_else(|| model.config_doc.get("default").and_then(Value::as_str))
+        .unwrap_or("none");
+    let default_config = model
+        .config_doc
+        .get("providers")
+        .and_then(|providers| providers.get(default_name));
+    let default_model = default_config
+        .and_then(|provider| provider.get("model"))
+        .and_then(Value::as_str)
+        .filter(|model| !model.trim().is_empty())
+        .unwrap_or("no model");
+    let default_effort = default_config
+        .and_then(|provider| provider.get("default_effort"))
+        .and_then(Value::as_str)
+        .filter(|effort| !effort.trim().is_empty())
+        .unwrap_or("default effort");
+    panel_children.push(UiNode::Text {
+        id: "banana.model.default_route".into(),
+        text: format!(
+            "Default route: {default_name} · {default_model} · {default_effort} (saving a provider makes it the default)"
+        ),
+        style: UiTextStyle::Small,
+    });
+    if let Some(test) = &model.test_result {
+        panel_children.push(UiNode::Card {
+            id: "banana.model.test_result_card".into(),
+            title: None,
+            subtitle: None,
+            tone: Some(if test.ok {
+                UiTone::Success
+            } else {
+                UiTone::Danger
+            }),
+            padding: Some(8),
+            elevation: UiElevation::Flat,
+            max_width: None,
+            align: None,
+            selected: false,
+            action: None,
+            payload: None,
+            children: vec![UiNode::Text {
+                id: "banana.model.test_result".into(),
+                text: format!(
+                    "Connection test ({}) {}ms: {}",
+                    test.provider, test.latency_ms, test.message
+                ),
+                style: UiTextStyle::Small,
+            }],
         });
     }
 
@@ -603,21 +758,50 @@ fn build_model_config_scroll(ui: &UiState) -> UiNode {
         .iter()
         .find(|item| item.id == draft.model)
         .map(|item| item.efforts.clone())
-        .filter(|levels| !levels.is_empty())
-        .unwrap_or_else(|| vec!["low".into(), "medium".into(), "high".into(), "max".into()]);
+        .unwrap_or_default();
     let mut effort_children = vec![UiNode::Text {
         id: "banana.model.draft.effort.label".into(),
         text: "Default effort".into(),
         style: UiTextStyle::Small,
     }];
-    for (index, level) in draft_levels.iter().enumerate() {
+    if draft_levels.is_empty() {
+        effort_children.push(UiNode::Text {
+            id: "banana.model.draft.effort.empty".into(),
+            text: "No reasoning-effort levels reported by the model catalog; run Discover models for this provider first.".into(),
+            style: UiTextStyle::Small,
+        });
+        if !draft.effort.trim().is_empty() {
+            effort_children.push(UiNode::Button {
+                id: "banana.model.draft.effort.clear".into(),
+                label: format!("Clear configured default ({})", draft.effort.trim()),
+                action: "model.draft.effort".into(),
+                payload: Some(json!({"effort": ""})),
+                tone: UiTone::Neutral,
+                selected: false,
+                disabled: false,
+                compact: true,
+            });
+        }
+    } else {
+        for (index, level) in draft_levels.iter().enumerate() {
+            effort_children.push(UiNode::Button {
+                id: format!("banana.model.draft.effort.{index}"),
+                label: level.clone(),
+                action: "model.draft.effort".into(),
+                payload: Some(json!({"effort": level})),
+                tone: UiTone::Neutral,
+                selected: draft.effort == *level,
+                disabled: false,
+                compact: true,
+            });
+        }
         effort_children.push(UiNode::Button {
-            id: format!("banana.model.draft.effort.{index}"),
-            label: level.clone(),
+            id: "banana.model.draft.effort.none".into(),
+            label: "Model default (no override)".into(),
             action: "model.draft.effort".into(),
-            payload: Some(json!({"effort": level})),
+            payload: Some(json!({"effort": ""})),
             tone: UiTone::Neutral,
-            selected: draft.effort == *level,
+            selected: draft.effort.trim().is_empty(),
             disabled: false,
             compact: true,
         });
@@ -628,6 +812,18 @@ fn build_model_config_scroll(ui: &UiState) -> UiNode {
         children: effort_children,
     });
 
+    let provider_key = if !draft.name.trim().is_empty() {
+        draft.name.trim().to_string()
+    } else {
+        model.editing.clone().unwrap_or_default()
+    };
+    let redaction_on = model
+        .config_doc
+        .get("providers")
+        .and_then(|providers| providers.get(&provider_key))
+        .and_then(|provider| provider.get("redaction_enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     panel_children.push(UiNode::Row {
         id: "banana.model.config.actions".into(),
         gap: Some(2),
@@ -650,6 +846,46 @@ fn build_model_config_scroll(ui: &UiState) -> UiNode {
                 tone: UiTone::Neutral,
                 selected: false,
                 disabled: false,
+                compact: false,
+            },
+            UiNode::Button {
+                id: "banana.model.test".into(),
+                label: "Test connection".into(),
+                action: "model.test".into(),
+                payload: Some(json!({
+                    "provider": provider_key,
+                    "model": draft.model,
+                })),
+                tone: UiTone::Neutral,
+                selected: false,
+                disabled: provider_key.is_empty(),
+                compact: false,
+            },
+            UiNode::Button {
+                id: "banana.model.redaction".into(),
+                label: format!(
+                    "Outbound redaction: {}",
+                    if redaction_on { "On" } else { "Off" }
+                ),
+                action: "model.redaction.toggle".into(),
+                payload: Some(json!({"provider": provider_key})),
+                tone: if redaction_on {
+                    UiTone::Success
+                } else {
+                    UiTone::Neutral
+                },
+                selected: false,
+                disabled: provider_key.is_empty(),
+                compact: false,
+            },
+            UiNode::Button {
+                id: "banana.model.delete".into(),
+                label: "Delete provider".into(),
+                action: "model.delete_provider".into(),
+                payload: Some(json!({"provider": provider_key})),
+                tone: UiTone::Danger,
+                selected: false,
+                disabled: provider_key.is_empty() || provider_names.len() <= 1,
                 compact: false,
             },
             UiNode::Spacer {
@@ -710,25 +946,86 @@ fn build_model_config_scroll(ui: &UiState) -> UiNode {
         });
     }
 
-    UiNode::Scroll {
-        id: "banana.model.config_scroll".into(),
+    UiNode::Card {
+        id: "banana.model.config_panel".into(),
+        title: None,
+        subtitle: None,
+        tone: None,
+        padding: Some(12),
+        elevation: UiElevation::Low,
+        max_width: None,
+        align: None,
+        selected: false,
+        action: None,
+        payload: None,
+        children: panel_children,
+    }
+}
+
+/// Full Models settings category surface contributed to the Clevis settings
+/// shell (`window: "settings"`, `category: "models"`).
+pub(super) fn build_models_contribution(
+    ui: &UiState,
+    bridge_error: Option<&str>,
+) -> UiContribution {
+    let mut children = vec![
+        UiNode::Row {
+            id: "banana.models.header".into(),
+            gap: Some(2),
+            children: vec![
+                UiNode::Text {
+                    id: "banana.models.title".into(),
+                    text: "Models".into(),
+                    style: UiTextStyle::Heading,
+                },
+                UiNode::Spacer {
+                    id: "banana.models.header.spacer".into(),
+                    size: None,
+                    grow: true,
+                },
+                UiNode::Badge {
+                    id: "banana.models.persisted".into(),
+                    text: if ui.model.persisted {
+                        "stored in /common/storage".into()
+                    } else {
+                        "using plugin config".into()
+                    },
+                    tone: if ui.model.persisted {
+                        UiTone::Success
+                    } else {
+                        UiTone::Warning
+                    },
+                },
+            ],
+        },
+        UiNode::Text {
+            id: "banana.models.subtitle".into(),
+            text: "Provider routes, base URLs, API keys, model discovery, custom headers, default provider/model/effort and outbound redaction. Configuration persists through /common/storage; secrets and pasted image bytes are never placed in chat messages or logs.".into(),
+            style: UiTextStyle::Small,
+        },
+    ];
+    if let Some(error) = bridge_error {
+        children.push(error_card(
+            "banana.models.bridge_error_card",
+            "banana.models.bridge_error",
+            format!("Bridge error: {}", truncate_bytes(error, 400)),
+            UiTone::Danger,
+            8,
+            UiElevation::Flat,
+        ));
+    }
+    children.push(build_model_config_scroll(ui));
+    let root = UiNode::Scroll {
+        id: "banana.models.settings_scroll".into(),
         axis: UiScrollAxis::Vertical,
         grow: true,
-        children: vec![UiNode::Card {
-            id: "banana.model.config_panel".into(),
-            title: None,
-            subtitle: None,
-            tone: None,
-            padding: Some(12),
-            elevation: UiElevation::Low,
-            max_width: None,
-            align: None,
-            selected: false,
-            action: None,
-            payload: None,
-            children: panel_children,
+        children: vec![UiNode::Column {
+            id: "banana.models.settings_col".into(),
+            gap: Some(2),
+            children,
         }],
-    }
+    };
+    crate::settings_contribution(MODELS_SURFACE_ID, "Models", "models", root)
 }
 
 fn provider_display_label(provider: &model_ui::ModelProviderView) -> String {
@@ -745,159 +1042,83 @@ fn provider_display_label(provider: &model_ui::ModelProviderView) -> String {
     }
 }
 
-fn build_model_menu(ui: &UiState, active: &str) -> Option<UiNode> {
-    if !ui.model.menu_open || ui.model.panel_open {
-        return None;
-    }
-    let selection = model_ui::effective_selection(ui, active);
-    let mut rows = Vec::new();
-    rows.push(UiNode::Row {
-        id: "banana.model.menu.header".into(),
+fn build_effort_menu(
+    ui: &UiState,
+    selection: &model_ui::ModelSelectionView,
+    model_id: &str,
+) -> UiNode {
+    let provider = selection
+        .provider
+        .as_deref()
+        .unwrap_or("default")
+        .to_string();
+    let effort_selection = model_ui::ModelSelectionView {
+        provider: selection.provider.clone(),
+        model: Some(model_id.to_string()),
+        effort: selection.effort.clone(),
+    };
+    let levels = model_ui::effort_levels(ui, &effort_selection);
+    let mut rows = vec![UiNode::Row {
+        id: "banana.model.menu.effort.header".into(),
         gap: Some(2),
         children: vec![
-            UiNode::Text {
-                id: "banana.model.menu.title".into(),
-                text: "Model".into(),
-                style: UiTextStyle::Strong,
+            UiNode::Button {
+                id: "banana.model.menu.back".into(),
+                label: "‹ Models".into(),
+                action: "model.menu.back".into(),
+                payload: None,
+                tone: UiTone::Neutral,
+                selected: false,
+                disabled: false,
+                compact: true,
             },
             UiNode::Spacer {
-                id: "banana.model.menu.header.spacer".into(),
+                id: "banana.model.menu.effort.header.spacer".into(),
                 size: None,
                 grow: true,
             },
-            UiNode::Button {
-                id: "banana.model.refresh".into(),
-                label: "Refresh".into(),
-                action: "model.refresh".into(),
+            UiNode::IconButton {
+                id: "banana.model.menu.close".into(),
+                icon: UiIcon::Close,
+                label: "Close".into(),
+                action: "model.menu.close".into(),
                 payload: None,
                 tone: UiTone::Neutral,
+                size: Some(26),
+                shape: UiButtonShape::Circle,
                 selected: false,
                 disabled: false,
-                compact: true,
-            },
-            UiNode::Button {
-                id: "banana.model.panel.open".into(),
-                label: "Model settings…".into(),
-                action: "model.panel.open".into(),
-                payload: None,
-                tone: UiTone::Info,
-                selected: false,
-                disabled: false,
-                compact: true,
             },
         ],
+    }];
+    rows.push(UiNode::Text {
+        id: "banana.model.menu.effort.title".into(),
+        text: format!("Reasoning effort for {provider}/{model_id}"),
+        style: UiTextStyle::Strong,
     });
-    if let Some(error) = &ui.model.error {
+    if levels.is_empty() {
         rows.push(UiNode::Text {
-            id: "banana.model.menu.error".into(),
-            text: truncate_bytes(error, 300),
+            id: "banana.model.menu.effort.empty".into(),
+            text: "The model catalog reports no reasoning-effort granularity for this model. No levels are invented.".into(),
             style: UiTextStyle::Small,
         });
-    }
-    let providers: Vec<&model_ui::ModelProviderView> = ui
-        .model
-        .providers
-        .iter()
-        .filter(|provider| model_ui::provider_is_configured(provider))
-        .collect();
-    if providers.is_empty() {
-        rows.push(UiNode::Text {
-            id: "banana.model.menu.empty".into(),
-            text: "No real model provider is configured. Open Model settings to add provider, base URL, API key and model.".into(),
-            style: UiTextStyle::Small,
+        rows.push(UiNode::Button {
+            id: "banana.model.menu.effort.default".into(),
+            label: "Use model without effort override".into(),
+            action: "model.select_effort".into(),
+            payload: Some(json!({"effort": ""})),
+            tone: UiTone::Info,
+            selected: selection.effort.is_none(),
+            disabled: false,
+            compact: false,
         });
     } else {
-        let mut provider_children = vec![UiNode::Text {
-            id: "banana.model.menu.providers.label".into(),
-            text: "Provider".into(),
+        rows.push(UiNode::Text {
+            id: "banana.model.menu.effort.label".into(),
+            text: "Effort (from discovered model catalog)".into(),
             style: UiTextStyle::Small,
-        }];
-        for (index, provider) in providers.iter().enumerate() {
-            provider_children.push(UiNode::Button {
-                id: format!("banana.model.menu.provider.{index}"),
-                label: truncate_bytes(&provider_display_label(provider), 40),
-                action: "model.select_provider".into(),
-                payload: Some(json!({"provider": provider.name})),
-                tone: UiTone::Neutral,
-                selected: selection.provider.as_deref() == Some(provider.name.as_str()),
-                disabled: false,
-                compact: true,
-            });
-        }
-        rows.push(UiNode::Row {
-            id: "banana.model.menu.providers".into(),
-            gap: Some(2),
-            children: provider_children,
         });
-    }
-    if let Some(provider_name) = selection.provider.as_deref() {
-        let mut model_items = model_ui::model_menu_options(ui, provider_name);
-        if let Some(current) = selection.model.as_deref() {
-            if !model_items.iter().any(|(id, _)| id == current) {
-                model_items.insert(0, (current.to_string(), false));
-            }
-        }
-        if !model_items.is_empty() {
-            let mut model_children = vec![UiNode::Text {
-                id: "banana.model.menu.models.label".into(),
-                text: "Model".into(),
-                style: UiTextStyle::Small,
-            }];
-            for (index, (model_id, discovered)) in model_items.iter().take(8).enumerate() {
-                let mut label = truncate_bytes(model_id, 56);
-                if *discovered {
-                    label.push_str(" · discovered");
-                }
-                model_children.push(UiNode::Button {
-                    id: format!("banana.model.menu.model.{index}"),
-                    label,
-                    action: "model.select_model".into(),
-                    payload: Some(json!({"model": model_id})),
-                    tone: UiTone::Neutral,
-                    selected: selection.model.as_deref() == Some(model_id.as_str()),
-                    disabled: false,
-                    compact: true,
-                });
-            }
-            rows.push(UiNode::Column {
-                id: "banana.model.menu.models".into(),
-                gap: Some(1),
-                children: model_children,
-            });
-        }
-        let mut action_children = vec![UiNode::Button {
-            id: "banana.model.menu.discover".into(),
-            label: "Discover models".into(),
-            action: "model.discover".into(),
-            payload: Some(json!({"provider": provider_name})),
-            tone: UiTone::Neutral,
-            selected: false,
-            disabled: false,
-            compact: true,
-        }];
-        if let Some(text) = ui
-            .model
-            .discover_error
-            .clone()
-            .or_else(|| ui.model.discover_notice.clone())
-        {
-            action_children.push(UiNode::Text {
-                id: "banana.model.menu.discover_status".into(),
-                text: truncate_bytes(&text, 200),
-                style: UiTextStyle::Small,
-            });
-        }
-        rows.push(UiNode::Row {
-            id: "banana.model.menu.actions".into(),
-            gap: Some(2),
-            children: action_children,
-        });
-        let levels = model_ui::effort_levels(ui, &selection);
-        let mut effort_children = vec![UiNode::Text {
-            id: "banana.model.menu.efforts.label".into(),
-            text: "Effort".into(),
-            style: UiTextStyle::Small,
-        }];
+        let mut effort_children = Vec::new();
         for (index, level) in levels.iter().enumerate() {
             effort_children.push(UiNode::Button {
                 id: format!("banana.model.menu.effort.{index}"),
@@ -915,12 +1136,380 @@ fn build_model_menu(ui: &UiState, active: &str) -> Option<UiNode> {
             gap: Some(2),
             children: effort_children,
         });
+        rows.push(UiNode::Button {
+            id: "banana.model.menu.effort.none".into(),
+            label: "Use model default effort".into(),
+            action: "model.select_effort".into(),
+            payload: Some(json!({"effort": ""})),
+            tone: UiTone::Neutral,
+            selected: selection.effort.is_none(),
+            disabled: false,
+            compact: true,
+        });
+    }
+    UiNode::Card {
+        id: "banana.model.menu".into(),
+        title: None,
+        subtitle: None,
+        tone: None,
+        padding: Some(10),
+        elevation: UiElevation::Low,
+        max_width: None,
+        align: None,
+        selected: false,
+        action: None,
+        payload: None,
+        children: rows,
+    }
+}
+
+fn build_model_menu(ui: &UiState, active: &str) -> Option<UiNode> {
+    if !ui.model.menu_open {
+        return None;
+    }
+    let selection = model_ui::effective_selection(ui, active);
+    if let Some(model_id) = ui.model.menu_effort_model.as_deref() {
+        return Some(build_effort_menu(ui, &selection, model_id));
+    }
+    let mut rows = Vec::new();
+    rows.push(UiNode::Row {
+        id: "banana.model.menu.header".into(),
+        gap: Some(2),
+        children: vec![
+            UiNode::Text {
+                id: "banana.model.menu.title".into(),
+                text: "Model".into(),
+                style: UiTextStyle::Strong,
+            },
+            UiNode::Spacer {
+                id: "banana.model.menu.header.spacer".into(),
+                size: None,
+                grow: true,
+            },
+            UiNode::Button {
+                id: "banana.model.menu.open_settings".into(),
+                label: "Models settings".into(),
+                action: "shell.settings.open".into(),
+                payload: Some(json!({"category": "models"})),
+                tone: UiTone::Info,
+                selected: false,
+                disabled: false,
+                compact: true,
+            },
+            UiNode::Button {
+                id: "banana.model.refresh".into(),
+                label: "Refresh".into(),
+                action: "model.refresh".into(),
+                payload: None,
+                tone: UiTone::Neutral,
+                selected: false,
+                disabled: false,
+                compact: true,
+            },
+            UiNode::IconButton {
+                id: "banana.model.menu.close".into(),
+                icon: UiIcon::Close,
+                label: "Close".into(),
+                action: "model.menu.close".into(),
+                payload: None,
+                tone: UiTone::Neutral,
+                size: Some(26),
+                shape: UiButtonShape::Circle,
+                selected: false,
+                disabled: false,
+            },
+        ],
+    });
+    if let Some(error) = &ui.model.error {
+        rows.push(UiNode::Text {
+            id: "banana.model.menu.error".into(),
+            text: truncate_bytes(error, 300),
+            style: UiTextStyle::Small,
+        });
+    }
+    rows.push(UiNode::TextInput {
+        id: "banana.model.menu.search_input".into(),
+        label: None,
+        placeholder: Some("Search models, providers…".into()),
+        value: Some(ui.model.menu_search.clone()),
+        action: "model.menu.search".into(),
+        change_action: Some("model.menu.search".into()),
+        payload: None,
+        disabled: false,
+        autofocus: true,
+        escape_action: None,
+        image_paste_action: None,
+        live_change: true,
+    });
+    let query = ui.model.menu_search.trim().to_ascii_lowercase();
+    let configured: Vec<&model_ui::ModelProviderView> = ui
+        .model
+        .providers
+        .iter()
+        .filter(|provider| model_ui::provider_is_configured(provider))
+        .collect();
+    let mut groups = Vec::new();
+    let mut matches = 0usize;
+    for (group_index, provider) in configured.iter().enumerate() {
+        let mut models: Vec<(String, Option<String>, Vec<String>, Option<bool>)> = Vec::new();
+        if let Some(model) = provider
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+        {
+            let discovered =
+                if ui.model.discovered_provider.as_deref() == Some(provider.name.as_str()) {
+                    ui.model.discovered.iter().find(|item| item.id == model)
+                } else {
+                    None
+                };
+            models.push((
+                model.to_string(),
+                discovered.and_then(|item| item.display_name.clone()),
+                discovered
+                    .map(|item| item.efforts.clone())
+                    .unwrap_or_default(),
+                discovered.and_then(|item| item.vision),
+            ));
+        }
+        if ui.model.discovered_provider.as_deref() == Some(provider.name.as_str()) {
+            for item in &ui.model.discovered {
+                if !models.iter().any(|(id, ..)| id == &item.id) {
+                    models.push((
+                        item.id.clone(),
+                        item.display_name.clone(),
+                        item.efforts.clone(),
+                        item.vision,
+                    ));
+                }
+            }
+        }
+        let visible: Vec<(String, Option<String>, Vec<String>, Option<bool>)> = models
+            .into_iter()
+            .filter(|(id, display, _, _)| {
+                let haystack =
+                    format!("{} {}", id, display.clone().unwrap_or_default()).to_ascii_lowercase();
+                query.is_empty() || haystack.contains(&query)
+            })
+            .collect();
+        if visible.is_empty() && !query.is_empty() {
+            continue;
+        }
+        matches += visible.len();
+        let mut group_children = vec![UiNode::SectionHeader {
+            id: format!("banana.model.menu.group.{group_index}.header"),
+            title: provider_display_label(provider),
+            icon: Some(UiIcon::Sparkle),
+            trailing: Some(format!("{}", visible.len())),
+            action: None,
+            payload: None,
+        }];
+        if visible.is_empty() {
+            group_children.push(UiNode::Text {
+                id: format!("banana.model.menu.group.{group_index}.empty"),
+                text: "No catalog models reported for this provider yet. Run Discover models or configure a default model in Models settings.".into(),
+                style: UiTextStyle::Small,
+            });
+        }
+        const MODEL_MENU_VISIBLE_LIMIT: usize = 32;
+        let shown = visible.len().min(MODEL_MENU_VISIBLE_LIMIT);
+        let mut model_cells = Vec::new();
+        let mut detail_text: Option<(usize, String)> = None;
+        for (model_index, (id, display, efforts, vision)) in visible.iter().take(shown).enumerate()
+        {
+            let label = display
+                .as_deref()
+                .filter(|display| !display.trim().is_empty())
+                .unwrap_or(id);
+            let mut model_row_children = vec![UiNode::Button {
+                id: format!("banana.model.menu.group.{group_index}.model.{model_index}"),
+                label: truncate_bytes(label, 32),
+                action: "model.menu.pick_model".into(),
+                payload: Some(json!({"provider": provider.name, "model": id})),
+                tone: UiTone::Neutral,
+                selected: selection.provider.as_deref() == Some(provider.name.as_str())
+                    && selection.model.as_deref() == Some(id.as_str()),
+                disabled: false,
+                compact: true,
+            }];
+            model_row_children.push(UiNode::IconButton {
+                id: format!("banana.model.menu.group.{group_index}.model.{model_index}.info"),
+                icon: UiIcon::Info,
+                label: "Model info".into(),
+                action: "model.menu.info".into(),
+                payload: Some(json!({"provider": provider.name, "model": id})),
+                tone: UiTone::Neutral,
+                size: Some(22),
+                shape: UiButtonShape::Circle,
+                selected: ui.model.menu_info_model.as_deref() == Some(id.as_str()),
+                disabled: false,
+            });
+            let mut cell_children = vec![UiNode::Row {
+                id: format!("banana.model.menu.group.{group_index}.model.{model_index}.row"),
+                gap: Some(1),
+                children: model_row_children,
+            }];
+            let mut tags = Vec::new();
+            if !efforts.is_empty() {
+                tags.push(UiNode::Badge {
+                    id: format!(
+                        "banana.model.menu.group.{group_index}.model.{model_index}.effort_tag"
+                    ),
+                    text: format!("{} efforts", efforts.len()),
+                    tone: UiTone::Info,
+                });
+            }
+            match vision {
+                Some(true) => tags.push(UiNode::Badge {
+                    id: format!(
+                        "banana.model.menu.group.{group_index}.model.{model_index}.vision_tag"
+                    ),
+                    text: "vision".into(),
+                    tone: UiTone::Success,
+                }),
+                Some(false) => tags.push(UiNode::Badge {
+                    id: format!(
+                        "banana.model.menu.group.{group_index}.model.{model_index}.vision_tag"
+                    ),
+                    text: "no vision".into(),
+                    tone: UiTone::Warning,
+                }),
+                None => {}
+            }
+            if !tags.is_empty() {
+                cell_children.push(UiNode::Row {
+                    id: format!("banana.model.menu.group.{group_index}.model.{model_index}.tags"),
+                    gap: Some(1),
+                    children: tags,
+                });
+            }
+            model_cells.push(UiNode::Column {
+                id: format!("banana.model.menu.group.{group_index}.model.{model_index}.cell"),
+                gap: Some(1),
+                children: cell_children,
+            });
+            if ui.model.menu_info_model.as_deref() == Some(id.as_str()) {
+                let detail = format!(
+                    "Provider {} · source {} · effort levels {} · vision {}",
+                    provider.name,
+                    if ui.model.discovered_provider.as_deref() == Some(provider.name.as_str()) {
+                        "discovered catalog"
+                    } else {
+                        "configured model"
+                    },
+                    if efforts.is_empty() {
+                        "not reported".to_string()
+                    } else {
+                        efforts.join(", ")
+                    },
+                    match vision {
+                        Some(true) => "yes",
+                        Some(false) => "no",
+                        None => "not reported",
+                    }
+                );
+                detail_text = Some((model_index, detail));
+            }
+        }
+        if !model_cells.is_empty() {
+            group_children.push(UiNode::Grid {
+                id: format!("banana.model.menu.group.{group_index}.models"),
+                columns: 4,
+                children: model_cells,
+            });
+        }
+        if visible.len() > shown {
+            group_children.push(UiNode::Text {
+                id: format!("banana.model.menu.group.{group_index}.more"),
+                text: format!(
+                    "Showing {shown} of {} models from the discovered catalog — type in search to narrow.",
+                    visible.len()
+                ),
+                style: UiTextStyle::Small,
+            });
+        }
+        if let Some((model_index, detail)) = detail_text {
+            group_children.push(UiNode::Text {
+                id: format!("banana.model.menu.group.{group_index}.model.{model_index}.info_text"),
+                text: truncate_bytes(&detail, 180),
+                style: UiTextStyle::Small,
+            });
+        }
+        let mut group_actions = vec![UiNode::Button {
+            id: format!("banana.model.menu.group.{group_index}.discover"),
+            label: "Discover models".into(),
+            action: "model.discover".into(),
+            payload: Some(json!({"provider": provider.name})),
+            tone: UiTone::Neutral,
+            selected: false,
+            disabled: false,
+            compact: true,
+        }];
+        if ui.model.discovered_provider.as_deref() == Some(provider.name.as_str()) {
+            if let Some(text) = ui
+                .model
+                .discover_error
+                .clone()
+                .or_else(|| ui.model.discover_notice.clone())
+            {
+                group_actions.push(UiNode::Text {
+                    id: format!("banana.model.menu.group.{group_index}.discover_status"),
+                    text: truncate_bytes(&text, 160),
+                    style: UiTextStyle::Small,
+                });
+            }
+        }
+        group_children.push(UiNode::Row {
+            id: format!("banana.model.menu.group.{group_index}.actions"),
+            gap: Some(2),
+            children: group_actions,
+        });
+        groups.push(UiNode::Column {
+            id: format!("banana.model.menu.group.{group_index}"),
+            gap: Some(1),
+            children: group_children,
+        });
+    }
+    if configured.is_empty() {
+        rows.push(UiNode::Column {
+            id: "banana.model.menu.empty".into(),
+            gap: Some(2),
+            children: vec![
+                UiNode::Text {
+                    id: "banana.model.menu.empty_text".into(),
+                    text: "No real model provider is configured. Open Models settings to add provider, base URL, API key and model.".into(),
+                    style: UiTextStyle::Small,
+                },
+                UiNode::Button {
+                    id: "banana.model.menu.empty_settings".into(),
+                    label: "Open Models settings".into(),
+                    action: "shell.settings.open".into(),
+                    payload: Some(json!({"category": "models"})),
+                    tone: UiTone::Info,
+                    selected: false,
+                    disabled: false,
+                    compact: true,
+                },
+            ],
+        });
+    } else {
+        for group in groups {
+            rows.push(group);
+        }
+        if matches == 0 && !query.is_empty() {
+            rows.push(UiNode::Text {
+                id: "banana.model.menu.no_matches".into(),
+                text: format!("No models match \"{}\".", ui.model.menu_search.trim()),
+                style: UiTextStyle::Small,
+            });
+        }
     }
     Some(UiNode::Card {
         id: "banana.model.menu".into(),
         title: None,
         subtitle: None,
-        tone: Some(UiTone::Info),
+        tone: None,
         padding: Some(10),
         elevation: UiElevation::Low,
         max_width: None,
@@ -962,7 +1551,7 @@ fn build_composer_node(ui: &UiState, chat: &ChatState, active: &str) -> UiNode {
     }
     toolbar_children.push(UiNode::Button {
         id: "banana.model.selector".into(),
-        label: truncate_bytes(&selector_label, 72),
+        label: truncate_bytes(&selector_label, 80),
         action: "model.menu.toggle".into(),
         payload: None,
         tone: UiTone::Neutral,
@@ -986,33 +1575,100 @@ fn build_composer_node(ui: &UiState, chat: &ChatState, active: &str) -> UiNode {
         selected: false,
         disabled: false,
     });
+    let mut composer_children = Vec::new();
+    if !chat.pending_images.is_empty() {
+        let selection = model_ui::effective_selection(ui, active);
+        let mut attachment_children = vec![UiNode::Text {
+            id: "banana.composer.attachments.label".into(),
+            text: format!("Attachments ({})", chat.pending_images.len()),
+            style: UiTextStyle::Small,
+        }];
+        for (index, image) in chat.pending_images.iter().enumerate() {
+            let dimensions = match (image.width, image.height) {
+                (Some(width), Some(height)) => format!("PNG {width}×{height}"),
+                _ => "PNG".to_string(),
+            };
+            attachment_children.push(UiNode::Column {
+                id: format!("banana.composer.attachment.{index}"),
+                gap: Some(1),
+                children: vec![
+                    UiNode::Image {
+                        id: format!("banana.composer.attachment.{index}.image"),
+                        src: image.data_uri.clone(),
+                        alt: Some("Pasted image".into()),
+                        fit: UiImageFit::Cover,
+                        width: Some(56),
+                        height: Some(56),
+                        action: None,
+                        payload: None,
+                    },
+                    UiNode::Row {
+                        id: format!("banana.composer.attachment.{index}.meta"),
+                        gap: Some(1),
+                        children: vec![
+                            UiNode::Text {
+                                id: format!("banana.composer.attachment.{index}.dims"),
+                                text: dimensions,
+                                style: UiTextStyle::Small,
+                            },
+                            UiNode::IconButton {
+                                id: format!("banana.composer.attachment.{index}.remove"),
+                                icon: UiIcon::Close,
+                                label: "Remove image".into(),
+                                action: "chat.remove_image".into(),
+                                payload: Some(json!({"index": index})),
+                                tone: UiTone::Neutral,
+                                size: Some(20),
+                                shape: UiButtonShape::Circle,
+                                selected: false,
+                                disabled: false,
+                            },
+                        ],
+                    },
+                ],
+            });
+        }
+        if model_ui::vision_support(ui, &selection) == Some(false) {
+            attachment_children.push(UiNode::Badge {
+                id: "banana.composer.vision_warning".into(),
+                text: "Selected model has no image input — pick a vision-capable model".into(),
+                tone: UiTone::Warning,
+            });
+        }
+        composer_children.push(UiNode::Row {
+            id: "banana.composer.attachments".into(),
+            gap: Some(2),
+            children: attachment_children,
+        });
+    }
+    composer_children.push(UiNode::TextInput {
+        id: "banana.input".into(),
+        label: None,
+        placeholder: Some("问任何问题".into()),
+        value: if chat.input_clear_toggle {
+            Some(String::new())
+        } else {
+            None
+        },
+        action: "chat.send".into(),
+        change_action: Some("chat.draft".into()),
+        payload: None,
+        disabled: false,
+        autofocus: true,
+        escape_action: None,
+        image_paste_action: Some("chat.paste_image".into()),
+        live_change: false,
+    });
+    composer_children.push(UiNode::Toolbar {
+        id: "banana.composer.toolbar".into(),
+        gap: Some(2),
+        children: toolbar_children,
+    });
     UiNode::Composer {
         id: "banana.composer".into(),
         model: None,
         hint: None,
-        children: vec![
-            UiNode::TextInput {
-                id: "banana.input".into(),
-                label: None,
-                placeholder: Some("问任何问题".into()),
-                value: if chat.input_clear_toggle {
-                    Some(String::new())
-                } else {
-                    None
-                },
-                action: "chat.send".into(),
-                change_action: Some("chat.draft".into()),
-                payload: None,
-                disabled: false,
-                autofocus: true,
-                escape_action: None,
-            },
-            UiNode::Toolbar {
-                id: "banana.composer.toolbar".into(),
-                gap: Some(2),
-                children: toolbar_children,
-            },
-        ],
+        children: composer_children,
     }
 }
 
@@ -1300,18 +1956,10 @@ pub(super) fn build_chat_contribution(ui: &UiState, bridge_error: Option<&str>) 
         );
         if matches!(chat.status.as_str(), "running" | "stopping") {
             if let Some(stream) = &chat.model_stream {
-                let stream_text = if !stream.text.trim().is_empty() {
-                    stream.text.trim().to_string()
-                } else if !stream.reasoning.trim().is_empty() {
-                    stream.reasoning.trim().to_string()
-                } else {
-                    String::new()
-                };
-                if !stream_text.is_empty() {
-                    message_nodes.push(bubble_card(
+                if !stream.text.trim().is_empty() || !stream.reasoning.trim().is_empty() {
+                    message_nodes.push(streaming_bubble_card(
                         "banana.chat.streaming",
-                        &stream_text,
-                        "assistant",
+                        stream,
                         520,
                         12,
                     ));
@@ -1336,20 +1984,16 @@ pub(super) fn build_chat_contribution(ui: &UiState, bridge_error: Option<&str>) 
                 payload: None,
             });
         }
-        if ui.model.panel_open {
-            children.push(build_model_config_scroll(ui));
-        } else {
-            children.push(UiNode::Scroll {
-                id: "banana.messages".into(),
-                axis: UiScrollAxis::Vertical,
-                grow: true,
-                children: vec![UiNode::Column {
-                    id: "banana.messages.col".into(),
-                    gap: Some(2),
-                    children: message_nodes,
-                }],
-            });
-        }
+        children.push(UiNode::Scroll {
+            id: "banana.messages".into(),
+            axis: UiScrollAxis::Vertical,
+            grow: true,
+            children: vec![UiNode::Column {
+                id: "banana.messages.col".into(),
+                gap: Some(2),
+                children: message_nodes,
+            }],
+        });
         let (status_icon, status_tone) = status_icon_and_tone(&chat.status);
         let status_text = if chat.status == "completed" {
             match chat.last_run_ms {
@@ -1385,10 +2029,8 @@ pub(super) fn build_chat_contribution(ui: &UiState, bridge_error: Option<&str>) 
                 },
             ],
         });
-        if !ui.model.panel_open {
-            if let Some(menu) = build_model_menu(ui, &active) {
-                children.push(menu);
-            }
+        if let Some(menu) = build_model_menu(ui, &active) {
+            children.push(menu);
         }
         children.push(build_composer_node(ui, &chat, &active));
         children.push(build_metrics_row(&chat));
@@ -1712,6 +2354,8 @@ pub(super) fn build_agent_contribution(ui: &UiState, bridge_error: Option<&str>)
                     disabled: false,
                     autofocus: true,
                     escape_action: Some("agent.collapse".into()),
+                    image_paste_action: None,
+                    live_change: false,
                 },
                 UiNode::Toolbar {
                     id: "banana.agent.composer.toolbar".into(),

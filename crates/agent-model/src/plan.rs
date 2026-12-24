@@ -352,6 +352,8 @@ mod tests {
                 tool_call_id: None,
                 tool_calls: None,
                 is_error: None,
+
+                images: None,
             }],
             elements: vec![agent_contracts::UiElement {
                 id: "banana.button".into(),

@@ -29,11 +29,15 @@ use serde_json::{json, Value};
 const HOME_SURFACE_ID: &str = "banana.home";
 const SIDEBAR_SURFACE_ID: &str = "banana.home.sidebar";
 const AGENT_SURFACE_ID: &str = "banana.agent";
+const MODELS_SURFACE_ID: &str = "banana.models";
+/// /common/storage path under the Banana plugin's mount where clipboard
+/// images are stored by the renderer / model plugin.
+const IMAGE_STORAGE_PATH: &str = "/ui/agent-banana/images";
 /// The floating banana overlay is temporarily hidden from the home shell; the
 /// surface id, builder and action handlers stay in place so it can be
 /// re-enabled later without touching the backend paths.
 const BANANA_OVERLAY_ENABLED: bool = false;
-const ALL_SURFACE_IDS: [&str; 2] = [SIDEBAR_SURFACE_ID, HOME_SURFACE_ID];
+const ALL_SURFACE_IDS: [&str; 3] = [SIDEBAR_SURFACE_ID, HOME_SURFACE_ID, MODELS_SURFACE_ID];
 const TICK_INTERVAL: Duration = Duration::from_millis(33);
 const WORKSPACE_REFRESH_INTERVAL: Duration = Duration::from_millis(750);
 const MAX_CHAT_MESSAGE_BYTES: usize = 8 * 1024;
@@ -131,9 +135,34 @@ fn fetch_history(host: &HostBridge, session_id: &str) -> Result<Vec<ContextEntry
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct ChatImageView {
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    mime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    data_uri: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct ChatMessageView {
     role: String,
     text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    images: Vec<ChatImageView>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PendingImageView {
+    pub key: String,
+    pub mime: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub data_uri: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,6 +194,7 @@ struct ChatState {
     last_run_ms: Option<u64>,
     input_clear_toggle: bool,
     draft: String,
+    pending_images: Vec<PendingImageView>,
     model_stream: Option<model_ui::ModelStreamView>,
 }
 
@@ -180,6 +210,7 @@ impl Default for ChatState {
             last_run_ms: None,
             input_clear_toggle: false,
             draft: String::new(),
+            pending_images: Vec::new(),
             model_stream: None,
         }
     }
@@ -259,9 +290,17 @@ impl Default for UiState {
 }
 
 enum ChatJob {
-    Submit { session_id: String, goal: String },
-    Confirm { session_id: String },
-    Cancel { session_id: String },
+    Submit {
+        session_id: String,
+        goal: String,
+        images: Vec<agent_contracts::ContextImage>,
+    },
+    Confirm {
+        session_id: String,
+    },
+    Cancel {
+        session_id: String,
+    },
 }
 
 struct Shared {
@@ -271,6 +310,8 @@ struct Shared {
     jobs: Mutex<Option<Sender<ChatJob>>>,
     published: AtomicBool,
     bridge_error: Mutex<Option<String>>,
+    /// In-memory data-URI cache for storage-backed image attachments.
+    image_uris: Mutex<HashMap<String, String>>,
     publish: Mutex<PublishState>,
     action_started: AtomicBool,
     generation: AtomicU64,
@@ -283,6 +324,69 @@ struct PublishState {
 }
 
 impl Shared {
+    fn image_data_uri(&self, key: &str) -> Option<String> {
+        if let Some(uri) = self
+            .image_uris
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(key)
+            .cloned()
+        {
+            return Some(uri);
+        }
+        let bytes = self.storage_get_image(key)?;
+        let uri = clevis_ui::png_data_uri(&bytes);
+        self.image_uris
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(key.to_string(), uri.clone());
+        Some(uri)
+    }
+
+    fn storage_get_image(&self, key: &str) -> Option<Vec<u8>> {
+        if key.is_empty() || key.len() > 96 {
+            return None;
+        }
+        let client = rpc::imports::common_storage::Client::new(&self.host.0);
+        let response = client
+            .get(&rpc::types::StorageGetRequest {
+                path: IMAGE_STORAGE_PATH.into(),
+                key: key.into(),
+            })
+            .ok()?;
+        if !response.found || response.payload.is_empty() {
+            return None;
+        }
+        if response.payload.len() > 96 * 1024
+            || clevis_ui::validate_png_bytes(&response.payload).is_err()
+        {
+            return None;
+        }
+        Some(response.payload)
+    }
+
+    /// Copies a pasted PNG into the model plugin's /common/storage mount so
+    /// provider requests can resolve its bytes without embedding base64 in
+    /// session messages. Base64 appears only transiently on this RPC.
+    fn store_model_image(&self, key: &str, png: &[u8]) -> Result<(), String> {
+        let payload = serde_json::to_vec(&json!({
+            "key": key,
+            "mime": "image/png",
+            "data_base64": clevis_ui::encode_base64(png),
+        }))
+        .map_err(|error| error.to_string())?;
+        let client = rpc::imports::agent_model::Client::new(&self.host.0);
+        let reply = client
+            .image_store(payload)
+            .map_err(|error| format!("{}: {}", error.code, error.message))?;
+        let value: Value = serde_json::from_slice(&reply).map_err(|error| error.to_string())?;
+        if value.get("ok").and_then(Value::as_bool) == Some(true) {
+            Ok(())
+        } else {
+            Err(format!("model image_store rejected key {key}"))
+        }
+    }
+
     fn lock_ui(&self) -> std::sync::MutexGuard<'_, UiState> {
         self.ui.lock().unwrap_or_else(|error| error.into_inner())
     }
@@ -354,14 +458,51 @@ fn truncate_bytes(text: &str, max_bytes: usize) -> String {
     truncated
 }
 
+fn message_images(entry: &ContextEntry) -> Vec<ChatImageView> {
+    entry
+        .images
+        .as_ref()
+        .map(|images| {
+            images
+                .iter()
+                .map(|image| ChatImageView {
+                    key: image.key.clone(),
+                    mime: image.mime.clone(),
+                    width: image.width,
+                    height: image.height,
+                    data_uri: None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn attach_image_uris(shared: &Shared, messages: &mut [ChatMessageView]) {
+    for message in messages {
+        for image in &mut message.images {
+            if image.data_uri.is_none() {
+                image.data_uri = shared.image_data_uri(&image.key);
+            }
+        }
+    }
+}
+
 fn derive_messages(entries: &[ContextEntry]) -> Vec<ChatMessageView> {
     let mut messages = Vec::new();
     for entry in entries {
         match entry.role {
-            ContextRole::User if !entry.content.trim().is_empty() => {
+            ContextRole::User
+                if !entry.content.trim().is_empty()
+                    || entry
+                        .images
+                        .as_ref()
+                        .map(|images| !images.is_empty())
+                        .unwrap_or(false) =>
+            {
                 messages.push(ChatMessageView {
                     role: "user".into(),
                     text: truncate_bytes(entry.content.trim(), MAX_STORED_MESSAGE_BYTES),
+                    images: message_images(entry),
                 });
             }
             ContextRole::Assistant
@@ -375,6 +516,7 @@ fn derive_messages(entries: &[ContextEntry]) -> Vec<ChatMessageView> {
                 messages.push(ChatMessageView {
                     role: "assistant".into(),
                     text: truncate_bytes(entry.content.trim(), MAX_STORED_MESSAGE_BYTES),
+                    images: message_images(entry),
                 });
             }
             _ => {}
@@ -561,7 +703,9 @@ fn ensure_chat_initialized(shared: &Shared, session_id: &str) -> Result<(), RpcE
     if chat.initialized {
         return Ok(());
     }
-    chat.messages = derive_messages(&entries);
+    let mut messages = derive_messages(&entries);
+    attach_image_uris(shared, &mut messages);
+    chat.messages = messages;
     chat.pending_confirmation = pending_from_entries(&entries);
     chat.status = if chat.pending_confirmation.is_empty() {
         "ready".into()
@@ -656,7 +800,11 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
         model_ui::effective_selection(&ui, &selection_session)
     };
     let (session_id, request) = match job {
-        ChatJob::Submit { session_id, goal } => {
+        ChatJob::Submit {
+            session_id,
+            goal,
+            images,
+        } => {
             let preset = preset_for_session(&session_id);
             (
                 session_id.clone(),
@@ -672,6 +820,11 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
                     provider: selection.provider.clone(),
                     model: selection.model.clone(),
                     reasoning_effort: selection.effort.clone(),
+                    images: if images.is_empty() {
+                        None
+                    } else {
+                        Some(images)
+                    },
                 },
             )
         }
@@ -691,6 +844,8 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
                     provider: selection.provider.clone(),
                     model: selection.model.clone(),
                     reasoning_effort: selection.effort.clone(),
+
+                    images: None,
                 },
             )
         }
@@ -710,6 +865,8 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
                     provider: selection.provider.clone(),
                     model: selection.model.clone(),
                     reasoning_effort: selection.effort.clone(),
+
+                    images: None,
                 },
             )
         }
@@ -745,7 +902,9 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
             let mut last_answer = response.answer.clone();
             match history_result {
                 Ok(entries) => {
-                    chat.messages = derive_messages(&entries);
+                    let mut messages = derive_messages(&entries);
+                    attach_image_uris(shared, &mut messages);
+                    chat.messages = messages;
                     if pending.is_none() {
                         pending = Some(pending_from_entries(&entries));
                     }
@@ -797,7 +956,9 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
                 chat.model_stream = final_stream;
             }
             if let Ok(entries) = history_result {
-                chat.messages = derive_messages(&entries);
+                let mut messages = derive_messages(&entries);
+                attach_image_uris(shared, &mut messages);
+                chat.messages = messages;
                 chat.pending_confirmation = pending_from_entries(&entries);
                 chat.initialized = true;
                 chat.last_answer = chat
@@ -929,6 +1090,25 @@ fn home_contribution(
     }
 }
 
+fn settings_contribution(
+    surface_id: &str,
+    title: &str,
+    category: &str,
+    root: UiNode,
+) -> UiContribution {
+    UiContribution {
+        protocol: UI_PROTOCOL_VERSION,
+        surface_id: surface_id.into(),
+        title: Some(title.into()),
+        window: "settings".into(),
+        category: Some(category.into()),
+        chrome: Some(UiChrome::Plain),
+        slot: UiSlot::Center,
+        order: 20,
+        root,
+    }
+}
+
 fn build_sidebar_contribution(ui: &UiState, bridge_error: Option<&str>) -> UiContribution {
     home_ui::build_sidebar_contribution(ui, bridge_error)
 }
@@ -952,6 +1132,10 @@ fn build_all_contributions(shared: &Shared) -> Vec<(String, UiContribution)> {
         (
             HOME_SURFACE_ID.into(),
             build_chat_contribution(&ui, bridge_error.as_deref()),
+        ),
+        (
+            MODELS_SURFACE_ID.into(),
+            home_ui::build_models_contribution(&ui, bridge_error.as_deref()),
         ),
     ];
     if BANANA_OVERLAY_ENABLED {
@@ -1349,12 +1533,125 @@ fn handle_ui_action(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, RpcError
             draft_only = true;
             json!({"draft": true})
         }
+        (_, "chat.paste_image") => {
+            let target = if request.surface_id == AGENT_SURFACE_ID {
+                BANANA_SINGLETON_SESSION_ID.to_string()
+            } else {
+                chat_target_session(shared, &request.surface_id)?
+            };
+            let value = request
+                .value
+                .as_ref()
+                .and_then(Value::as_object)
+                .ok_or_else(|| {
+                    RpcError::new(
+                        "BAD_REQUEST",
+                        "image paste requires a storage reference value",
+                    )
+                })?;
+            let storage_path = value
+                .get("storage_path")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let key = value.get("key").and_then(Value::as_str).unwrap_or_default();
+            let mime = value
+                .get("mime")
+                .and_then(Value::as_str)
+                .unwrap_or("image/png");
+            let width = value
+                .get("width")
+                .and_then(Value::as_u64)
+                .map(|value| value.min(u32::MAX as u64) as u32);
+            let height = value
+                .get("height")
+                .and_then(Value::as_u64)
+                .map(|value| value.min(u32::MAX as u64) as u32);
+            if mime != "image/png"
+                || key.is_empty()
+                || key.len() > 96
+                || !key
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+                || storage_path != IMAGE_STORAGE_PATH
+            {
+                return Err(RpcError::new(
+                    "BAD_REQUEST",
+                    "unsupported image paste reference",
+                ));
+            }
+            let bytes = shared.storage_get_image(key).ok_or_else(|| {
+                RpcError::new(
+                    "BAD_REQUEST",
+                    "pasted image was not found in /common/storage (PNG <= 96 KiB required)",
+                )
+            })?;
+            // Mirror the PNG into the model plugin's storage mount so provider
+            // requests can resolve bytes without base64 entering ChatMessage.
+            shared.store_model_image(key, &bytes).map_err(|error| {
+                RpcError::new(
+                    "MODEL_ERROR",
+                    format!("image attachment storage is unavailable: {error}"),
+                )
+            })?;
+            let data_uri = clevis_ui::png_data_uri(&bytes);
+            let pending_count = {
+                let mut ui = shared.lock_ui();
+                let chat = ui.chats.entry(target).or_default();
+                if !chat.pending_images.iter().any(|image| image.key == key) {
+                    if chat.pending_images.len() >= 8 {
+                        return Err(RpcError::new(
+                            "BAD_REQUEST",
+                            "at most 8 images can be attached to one message",
+                        ));
+                    }
+                    chat.pending_images.push(PendingImageView {
+                        key: key.to_string(),
+                        mime: "image/png".into(),
+                        width,
+                        height,
+                        data_uri,
+                    });
+                }
+                chat.pending_images.len()
+            };
+            json!({"ok": true, "key": key, "pending_images": pending_count})
+        }
+        (_, "chat.remove_image") => {
+            let target = if request.surface_id == AGENT_SURFACE_ID {
+                BANANA_SINGLETON_SESSION_ID.to_string()
+            } else {
+                chat_target_session(shared, &request.surface_id)?
+            };
+            let index = request
+                .payload
+                .as_ref()
+                .or(request.value.as_ref())
+                .and_then(|payload| payload.get("index"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize;
+            let pending_count = {
+                let mut ui = shared.lock_ui();
+                let chat = ui.chats.entry(target).or_default();
+                if index < chat.pending_images.len() {
+                    chat.pending_images.remove(index);
+                }
+                chat.pending_images.len()
+            };
+            json!({"ok": true, "pending_images": pending_count})
+        }
         (_, "chat.send") | (_, "agent.send") => {
             let is_agent = request.action == "agent.send";
             let target = if is_agent {
                 BANANA_SINGLETON_SESSION_ID.to_string()
             } else {
                 chat_target_session(shared, &request.surface_id)?
+            };
+            let pending_images = {
+                let ui = shared.lock_ui();
+                ui.chats
+                    .get(&target)
+                    .map(|chat| chat.pending_images.clone())
+                    .unwrap_or_default()
             };
             let text = match &request.value {
                 Some(Value::String(text)) => text.trim().to_string(),
@@ -1366,7 +1663,7 @@ fn handle_ui_action(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, RpcError
                         .unwrap_or_default()
                 }
             };
-            if text.is_empty() {
+            if text.is_empty() && pending_images.is_empty() {
                 return Err(RpcError::new(
                     "BAD_REQUEST",
                     "chat message must not be empty",
@@ -1397,6 +1694,31 @@ fn handle_ui_action(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, RpcError
                 return serde_json::to_vec(&response)
                     .map_err(|error| RpcError::new("ENCODE", error.to_string()));
             }
+            if let Some(error) = model_ui::check_images_ready(shared, &target) {
+                let mut ui = shared.lock_ui();
+                let chat = ui.chats.entry(target.clone()).or_default();
+                chat.status = "error".into();
+                chat.error = Some(error.clone());
+                chat.model_stream = None;
+                let response = ActionCallbackResponse {
+                    result: Some(json!({
+                        "submitted": false,
+                        "error": error,
+                    })),
+                    updated: None,
+                };
+                return serde_json::to_vec(&response)
+                    .map_err(|error| RpcError::new("ENCODE", error.to_string()));
+            }
+            let context_images: Vec<agent_contracts::ContextImage> = pending_images
+                .iter()
+                .map(|image| agent_contracts::ContextImage {
+                    key: image.key.clone(),
+                    mime: image.mime.clone(),
+                    width: image.width,
+                    height: image.height,
+                })
+                .collect();
             {
                 let mut ui = shared.lock_ui();
                 let chat = ui.chats.entry(target.clone()).or_default();
@@ -1406,10 +1728,12 @@ fn handle_ui_action(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, RpcError
                 chat.pending_confirmation.clear();
                 chat.input_clear_toggle = !chat.input_clear_toggle;
                 chat.draft.clear();
+                chat.pending_images.clear();
             }
             shared.queue_job(ChatJob::Submit {
                 session_id: target,
                 goal: text,
+                images: context_images,
             })?;
             json!({"submitted": true})
         }
@@ -1670,6 +1994,7 @@ impl Plugin for BananaPlugin {
             jobs: Mutex::new(None),
             published: AtomicBool::new(false),
             bridge_error: Mutex::new(None),
+            image_uris: Mutex::new(HashMap::new()),
             publish: Mutex::new(PublishState::default()),
             action_started: AtomicBool::new(false),
             generation: AtomicU64::new(0),
@@ -1792,6 +2117,7 @@ mod tests {
             tool_call_id: None,
             tool_calls: None,
             is_error: None,
+            images: None,
         }
     }
 
@@ -1821,10 +2147,12 @@ mod tests {
                     ChatMessageView {
                         role: "user".into(),
                         text: "hello super banana".into(),
+                        images: Vec::new(),
                     },
                     ChatMessageView {
                         role: "assistant".into(),
                         text: "mock: completed".into(),
+                        images: Vec::new(),
                     },
                 ],
                 status: "completed".into(),
@@ -1839,6 +2167,7 @@ mod tests {
                 messages: vec![ChatMessageView {
                     role: "user".into(),
                     text: "hello normal".into(),
+                    images: Vec::new(),
                 }],
                 status: "ready".into(),
                 ..ChatState::default()
@@ -1943,7 +2272,10 @@ mod tests {
     #[test]
     fn banana_overlay_surface_is_hidden_this_round() {
         assert!(!BANANA_OVERLAY_ENABLED);
-        assert_eq!(ALL_SURFACE_IDS, [SIDEBAR_SURFACE_ID, HOME_SURFACE_ID]);
+        assert_eq!(
+            ALL_SURFACE_IDS,
+            [SIDEBAR_SURFACE_ID, HOME_SURFACE_ID, MODELS_SURFACE_ID]
+        );
         assert!(!ALL_SURFACE_IDS.contains(&AGENT_SURFACE_ID));
     }
 
@@ -2325,7 +2657,8 @@ mod tests {
             messages,
             vec![ChatMessageView {
                 role: "user".into(),
-                text: "hello".into()
+                text: "hello".into(),
+                images: Vec::new(),
             }]
         );
         let pending = pending_from_entries(&entries);
@@ -2341,11 +2674,13 @@ mod tests {
             vec![
                 ChatMessageView {
                     role: "user".into(),
-                    text: "hello".into()
+                    text: "hello".into(),
+                    images: Vec::new(),
                 },
                 ChatMessageView {
                     role: "assistant".into(),
-                    text: "done".into()
+                    text: "done".into(),
+                    images: Vec::new(),
                 }
             ]
         );
@@ -2386,6 +2721,7 @@ mod tests {
         chat.messages.push(ChatMessageView {
             role: "user".into(),
             text: "hello".into(),
+            images: Vec::new(),
         });
         let banana = chat_status_json("banana-singleton", &chat);
         assert_eq!(banana["session_id"], "banana-singleton");
@@ -2445,7 +2781,7 @@ mod tests {
         });
         assert_eq!(
             model_ui::selector_label(&ui, "ws-demo-s1"),
-            "magpie · deepseek-v4.1-flash-free max ▾"
+            "magpie/deepseek-v4.1-flash-free · max ˅"
         );
         {
             let chat = ui.chats.get_mut("ws-demo-s1").unwrap();
@@ -2475,7 +2811,7 @@ mod tests {
             "visible text helper lowercases"
         );
         assert!(children.iter().any(
-            |child| matches!(child, UiNode::Text { text, .. } if text == "partial real answer")
+            |child| matches!(child, UiNode::Markdown { text, .. } if text == "partial real answer")
         ));
         assert!(find_node(&streaming, "banana.model.ttft").is_some());
         assert!(find_node(&streaming, "banana.model.speed").is_some());
@@ -2546,11 +2882,258 @@ mod tests {
         };
         assert_eq!(action, "model.menu.toggle");
         assert!(label.contains("magpie") && label.contains("model-a"));
-        assert!(find_node(&menu_chat, "banana.model.panel.open").is_some());
+        let UiNode::Button {
+            action: settings_action,
+            payload: settings_payload,
+            ..
+        } = find_node(&menu_chat, "banana.model.menu.open_settings").unwrap()
+        else {
+            panic!("models settings entry");
+        };
+        assert_eq!(settings_action, "shell.settings.open");
+        assert_eq!(settings_payload, &Some(json!({"category": "models"})));
+        assert!(find_node(&menu_chat, "banana.model.panel.open").is_none());
         assert!(find_node(&menu_chat, "banana.model.composer.attach").is_none());
         let rendered = serde_json::to_string(&menu_chat).unwrap();
         assert!(!rendered.contains("Paperclip"));
         assert!(!rendered.contains("microphone"));
         assert!(!rendered.contains("banana.composer.attach"));
+    }
+    fn ui_with_discovered() -> UiState {
+        let mut ui = sample_ui();
+        ui.model.loaded = true;
+        ui.model.default_provider = Some("magpie".into());
+        ui.model.discovered_provider = Some("magpie".into());
+        ui.model.providers = vec![model_ui::ModelProviderView {
+            name: "magpie".into(),
+            kind: "openai_chat_completions".into(),
+            base_url: Some("http://127.0.0.1:3425/v1".into()),
+            model: Some("alpha".into()),
+            has_api_key: true,
+            api_key_source: Some("env:LOCAL_KEY".into()),
+            default: true,
+            allow_mock_test: false,
+        }];
+        ui.model.config_doc = json!({
+            "default": "magpie",
+            "providers": {
+                "magpie": {
+                    "kind": "openai_chat_completions",
+                    "base_url": "http://127.0.0.1:3425/v1",
+                    "model": "alpha",
+                    "default_effort": "medium",
+                    "redaction_enabled": true,
+                    "egress": {"enabled": true}
+                }
+            }
+        });
+        ui.model.editing = Some("magpie".into());
+        ui.model.draft = model_ui::ModelDraft {
+            name: "magpie".into(),
+            kind: "openai_chat_completions".into(),
+            base_url: "http://127.0.0.1:3425/v1".into(),
+            api_key_env: "LOCAL_KEY".into(),
+            model: "alpha".into(),
+            headers_json: String::new(),
+            effort: "medium".into(),
+            api_key: None,
+        };
+        ui.model.discovered = vec![
+            model_ui::ModelDiscoveredView {
+                id: "alpha".into(),
+                display_name: Some("Alpha Vision".into()),
+                efforts: vec!["low".into(), "medium".into()],
+                reasoning_supported: Some(true),
+                vision: Some(true),
+            },
+            model_ui::ModelDiscoveredView {
+                id: "beta".into(),
+                display_name: None,
+                efforts: Vec::new(),
+                reasoning_supported: Some(false),
+                vision: Some(false),
+            },
+        ];
+        ui
+    }
+
+    #[test]
+    fn models_surface_is_a_real_settings_category_with_configuration_controls() {
+        let ui = ui_with_discovered();
+        let contribution = home_ui::build_models_contribution(&ui, None);
+        assert_eq!(contribution.window, "settings");
+        assert_eq!(contribution.category.as_deref(), Some("models"));
+        assert_eq!(contribution.surface_id, MODELS_SURFACE_ID);
+        clevis_ui::validate_contribution(&contribution).unwrap();
+        for id in [
+            "banana.model.config_panel",
+            "banana.model.field.name",
+            "banana.model.field.base_url",
+            "banana.model.field.api_key_env",
+            "banana.model.field.api_key",
+            "banana.model.field.model",
+            "banana.model.field.headers",
+            "banana.model.discover",
+            "banana.model.test",
+            "banana.model.redaction",
+            "banana.model.delete",
+            "banana.model.save",
+            "banana.model.default_route",
+        ] {
+            assert!(find_node(&contribution, id).is_some(), "missing {id}");
+        }
+        let UiNode::Button { label, .. } =
+            find_node(&contribution, "banana.model.redaction").unwrap()
+        else {
+            panic!("redaction toggle");
+        };
+        assert!(label.contains("Outbound redaction: On"), "{label}");
+        let UiNode::Button {
+            action, payload, ..
+        } = find_node(&contribution, "banana.model.test").unwrap()
+        else {
+            panic!("test button");
+        };
+        assert_eq!(action, "model.test");
+        assert_eq!(
+            payload,
+            &Some(json!({"provider": "magpie", "model": "alpha"}))
+        );
+        let text = visible_text(&contribution);
+        assert!(
+            text.contains("default route: magpie · alpha · medium"),
+            "{text}"
+        );
+        assert!(ALL_SURFACE_IDS.contains(&MODELS_SURFACE_ID));
+    }
+
+    #[test]
+    fn model_selector_is_two_level_with_groups_search_tags_and_real_efforts() {
+        let mut ui = ui_with_discovered();
+        ui.model.menu_open = true;
+        let chat = build_chat_contribution(&ui, None);
+        clevis_ui::validate_contribution(&chat).unwrap();
+        assert!(find_node(&chat, "banana.model.menu.search_input").is_some());
+        assert!(find_node(&chat, "banana.model.menu.group.0.header").is_some());
+        let UiNode::Button {
+            action, payload, ..
+        } = find_node(&chat, "banana.model.menu.group.0.model.0").unwrap()
+        else {
+            panic!("model row");
+        };
+        assert_eq!(action, "model.menu.pick_model");
+        assert_eq!(
+            payload,
+            &Some(json!({"provider": "magpie", "model": "alpha"}))
+        );
+        assert!(find_node(&chat, "banana.model.menu.group.0.model.0.effort_tag").is_some());
+        assert!(find_node(&chat, "banana.model.menu.group.0.model.0.vision_tag").is_some());
+        assert!(find_node(&chat, "banana.model.menu.group.0.model.0.info").is_some());
+        assert!(find_node(&chat, "banana.model.menu.group.0.model.1.vision_tag").is_some());
+        ui.model.menu_search = "beta".into();
+        let filtered = build_chat_contribution(&ui, None);
+        assert!(find_node(&filtered, "banana.model.menu.group.0.model.0").is_some());
+        assert!(find_node(&filtered, "banana.model.menu.group.0.model.1").is_none());
+        ui.model.menu_search.clear();
+
+        ui.model.menu_effort_model = Some("alpha".into());
+        ui.model_selections.insert(
+            "ws-demo-s1".into(),
+            model_ui::ModelSelectionView {
+                provider: Some("magpie".into()),
+                model: Some("alpha".into()),
+                effort: Some("medium".into()),
+            },
+        );
+        let efforts = build_chat_contribution(&ui, None);
+        clevis_ui::validate_contribution(&efforts).unwrap();
+        let mut labels = Vec::new();
+        for node in walk(&efforts.root) {
+            if let UiNode::Button { action, label, .. } = node {
+                if action == "model.select_effort" {
+                    labels.push(label.clone());
+                }
+            }
+        }
+        assert!(labels.contains(&"low".to_string()), "{labels:?}");
+        assert!(labels.contains(&"medium".to_string()), "{labels:?}");
+        assert!(!labels.contains(&"high".to_string()), "{labels:?}");
+        assert!(!labels.contains(&"max".to_string()), "{labels:?}");
+
+        ui.model.menu_effort_model = Some("beta".into());
+        let no_efforts = build_chat_contribution(&ui, None);
+        clevis_ui::validate_contribution(&no_efforts).unwrap();
+        let text = visible_text(&no_efforts);
+        assert!(
+            text.contains("reports no reasoning-effort granularity"),
+            "{text}"
+        );
+        let count = walk(&no_efforts.root)
+            .into_iter()
+            .filter(|node| matches!(node, UiNode::Button { action, .. } if action == "model.select_effort"))
+            .count();
+        assert_eq!(count, 1, "only the explicit no-effort choice is offered");
+    }
+
+    #[test]
+    fn composer_renders_pasted_image_attachments_and_vision_warning() {
+        let mut ui = ui_with_discovered();
+        let data_uri = clevis_ui::png_data_uri(BANANA_PNG);
+        ui.chats
+            .get_mut("ws-demo-s1")
+            .unwrap()
+            .pending_images
+            .push(PendingImageView {
+                key: "img-1.png".into(),
+                mime: "image/png".into(),
+                width: Some(64),
+                height: Some(32),
+                data_uri,
+            });
+        let chat = build_chat_contribution(&ui, None);
+        clevis_ui::validate_contribution(&chat).unwrap();
+        let input = find_node(&chat, "banana.input").unwrap();
+        let UiNode::TextInput {
+            image_paste_action, ..
+        } = input
+        else {
+            panic!("input");
+        };
+        assert_eq!(image_paste_action.as_deref(), Some("chat.paste_image"));
+        assert!(find_node(&chat, "banana.composer.attachment.0.image").is_some());
+        let UiNode::IconButton {
+            action, payload, ..
+        } = find_node(&chat, "banana.composer.attachment.0.remove").unwrap()
+        else {
+            panic!("remove button");
+        };
+        assert_eq!(action, "chat.remove_image");
+        assert_eq!(payload, &Some(json!({"index": 0})));
+        assert!(find_node(&chat, "banana.composer.vision_warning").is_none());
+
+        ui.model.discovered[0].vision = Some(false);
+        let warning = build_chat_contribution(&ui, None);
+        clevis_ui::validate_contribution(&warning).unwrap();
+        assert!(find_node(&warning, "banana.composer.vision_warning").is_some());
+        let selection = model_ui::effective_selection(&ui, "ws-demo-s1");
+        assert_eq!(model_ui::vision_support(&ui, &selection), Some(false));
+    }
+
+    #[test]
+    fn derive_messages_keeps_storage_image_references_without_base64() {
+        let mut user = entry(ContextRole::User, "");
+        user.images = Some(vec![agent_contracts::ContextImage {
+            key: "img-1.png".into(),
+            mime: "image/png".into(),
+            width: Some(64),
+            height: Some(32),
+        }]);
+        let messages = derive_messages(&[user]);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].images.len(), 1);
+        assert_eq!(messages[0].images[0].key, "img-1.png");
+        assert!(messages[0].images[0].data_uri.is_none());
+        let wire = serde_json::to_string(&messages).unwrap();
+        assert!(!wire.contains("base64"));
     }
 }

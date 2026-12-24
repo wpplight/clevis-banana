@@ -30,6 +30,7 @@ impl WireAdapter for GeminiAdapter {
         api_key: Option<&SecretString>,
     ) -> Result<PreparedRequest, ProviderError> {
         let model = resolve_model(config, request)?;
+        crate::wire::ensure_vision_supported(config, &model, &request.messages)?;
         let mut defaults = vec![
             ("content-type".to_string(), "application/json".to_string()),
             (
@@ -67,10 +68,22 @@ impl WireAdapter for GeminiAdapter {
                 Role::System => {}
                 Role::User => {
                     let text = message.content.clone().unwrap_or_default();
-                    if text.is_empty() {
+                    if text.is_empty() && message.images.is_empty() {
                         continue;
                     }
-                    push_content(&mut contents, "user", vec![json!({"text": text})]);
+                    let mut parts = Vec::new();
+                    if !text.is_empty() {
+                        parts.push(json!({"text": text}));
+                    }
+                    for image in &message.images {
+                        parts.push(json!({
+                            "inlineData": {
+                                "mimeType": image.mime,
+                                "data": crate::wire::image_base64(image)?,
+                            },
+                        }));
+                    }
+                    push_content(&mut contents, "user", parts);
                 }
                 Role::Assistant => {
                     let mut parts = Vec::new();
@@ -956,5 +969,63 @@ mod tests {
         assert!(events
             .iter()
             .any(|event| matches!(event, StreamEvent::Finish { .. })));
+    }
+}
+
+#[cfg(test)]
+mod image_payload_tests {
+    use super::*;
+    use crate::config::{ProviderConfig, ProviderKind, SecretString};
+    use crate::types::{ChatMessage, ImagePart};
+    fn config() -> ProviderConfig {
+        ProviderConfig {
+            kind: ProviderKind::GoogleGemini,
+            base_url: Some("http://127.0.0.1:9".into()),
+            api_key: Some(SecretString::new("gem-key")),
+            model: Some("gemini-vision".into()),
+            ..ProviderConfig::default()
+        }
+    }
+    fn image_request() -> ChatRequest {
+        let mut message = ChatMessage::user("describe this");
+        message.images = vec![ImagePart::new("img-1.png", "image/png", vec![1, 2, 3, 4])];
+        ChatRequest {
+            messages: vec![message],
+            ..ChatRequest::default()
+        }
+    }
+    #[test]
+    fn sends_inline_data_part_and_rejects_non_vision_configuration() {
+        let adapter = GeminiAdapter;
+        let cfg = config();
+        let prepared = adapter
+            .build_request(&cfg, &image_request(), false, cfg.api_key.as_ref())
+            .unwrap();
+        let body: Value = serde_json::from_slice(&prepared.body).unwrap();
+        let parts = &body["contents"][0]["parts"];
+        assert_eq!(parts[0]["text"], "describe this");
+        assert_eq!(parts[1]["inlineData"]["mimeType"], "image/png");
+        assert_eq!(parts[1]["inlineData"]["data"], "AQIDBA==");
+        let mut no_vision = config();
+        no_vision.model_capabilities.insert(
+            "gemini-vision".into(),
+            crate::capabilities::ModelCapabilityOverride {
+                vision: Some(false),
+                ..Default::default()
+            },
+        );
+        let error = adapter
+            .build_request(
+                &no_vision,
+                &image_request(),
+                false,
+                no_vision.api_key.as_ref(),
+            )
+            .unwrap_err();
+        assert!(
+            error.message.contains("does not support image input"),
+            "{}",
+            error.message
+        );
     }
 }

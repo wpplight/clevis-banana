@@ -29,6 +29,7 @@ impl WireAdapter for OpenAiAdapter {
         api_key: Option<&SecretString>,
     ) -> Result<PreparedRequest, ProviderError> {
         let model = resolve_model(config, request)?;
+        crate::wire::ensure_vision_supported(config, &model, &request.messages)?;
         let mut defaults = vec![
             ("content-type".to_string(), "application/json".to_string()),
             (
@@ -76,10 +77,26 @@ impl WireAdapter for OpenAiAdapter {
                     }));
                 }
                 Role::User => {
-                    messages.push(json!({
-                        "role": "user",
-                        "content": message.content.clone().unwrap_or_default(),
-                    }));
+                    if message.images.is_empty() {
+                        messages.push(json!({
+                            "role": "user",
+                            "content": message.content.clone().unwrap_or_default(),
+                        }));
+                    } else {
+                        let mut parts = Vec::new();
+                        if let Some(text) =
+                            message.content.as_deref().filter(|text| !text.is_empty())
+                        {
+                            parts.push(json!({"type": "text", "text": text}));
+                        }
+                        for image in &message.images {
+                            parts.push(json!({
+                                "type": "image_url",
+                                "image_url": {"url": crate::wire::image_data_uri(image)?},
+                            }));
+                        }
+                        messages.push(json!({"role": "user", "content": parts}));
+                    }
                 }
                 Role::Assistant => {
                     if let Some(value) = openai_assistant_message(message, config) {
@@ -871,5 +888,69 @@ mod tests {
         assert_eq!(error.status, Some(429));
         assert_eq!(error.retry_after_ms, Some(1000));
         assert_eq!(error.request_id.as_deref(), Some("req-9"));
+    }
+}
+
+#[cfg(test)]
+mod image_payload_tests {
+    use super::*;
+    use crate::config::{ProviderConfig, ProviderKind, SecretString};
+    use crate::types::{ChatMessage, ImagePart};
+    fn config() -> ProviderConfig {
+        ProviderConfig {
+            kind: ProviderKind::OpenAiChatCompletions,
+            base_url: Some("http://127.0.0.1:9/v1".into()),
+            api_key: Some(SecretString::new("sk-test")),
+            model: Some("gpt-vision".into()),
+            ..ProviderConfig::default()
+        }
+    }
+    fn image_request() -> ChatRequest {
+        let mut message = ChatMessage::user("describe this");
+        message.images = vec![ImagePart::new("img-1.png", "image/png", vec![1, 2, 3, 4])];
+        ChatRequest {
+            messages: vec![message],
+            ..ChatRequest::default()
+        }
+    }
+    #[test]
+    fn sends_image_part_as_data_uri_and_omits_bytes_from_messages() {
+        let adapter = OpenAiAdapter;
+        let cfg = config();
+        let prepared = adapter
+            .build_request(&cfg, &image_request(), false, cfg.api_key.as_ref())
+            .unwrap();
+        let body: Value = serde_json::from_slice(&prepared.body).unwrap();
+        let content = &body["messages"][0]["content"];
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[1]["type"], "image_url");
+        assert_eq!(
+            content[1]["image_url"]["url"],
+            "data:image/png;base64,AQIDBA=="
+        );
+        let wire = serde_json::to_string(&image_request()).unwrap();
+        assert!(!wire.contains("AQIDBA=="));
+        assert!(!wire.contains("1,2,3,4"));
+        let mut no_vision = config();
+        no_vision.model_capabilities.insert(
+            "gpt-vision".into(),
+            crate::capabilities::ModelCapabilityOverride {
+                vision: Some(false),
+                ..Default::default()
+            },
+        );
+        let error = adapter
+            .build_request(
+                &no_vision,
+                &image_request(),
+                false,
+                no_vision.api_key.as_ref(),
+            )
+            .unwrap_err();
+        assert!(
+            error.message.contains("does not support image input"),
+            "{}",
+            error.message
+        );
     }
 }

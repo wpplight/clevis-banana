@@ -1052,7 +1052,16 @@ fn parse_string_array(value: &Value) -> Option<Vec<String>> {
         Value::Array(items) => {
             let values = items
                 .iter()
-                .filter_map(Value::as_str)
+                .filter_map(|item| match item {
+                    Value::String(text) => Some(text.as_str()),
+                    Value::Object(object) => object
+                        .get("effort")
+                        .or_else(|| object.get("level"))
+                        .or_else(|| object.get("id"))
+                        .or_else(|| object.get("name"))
+                        .and_then(Value::as_str),
+                    _ => None,
+                })
                 .map(|item| item.trim().to_ascii_lowercase())
                 .filter(|item| !item.is_empty())
                 .collect::<Vec<_>>();
@@ -1117,14 +1126,41 @@ fn parse_modalities(value: &Value) -> Option<Vec<String>> {
     let values = match value {
         Value::Array(items) => items
             .iter()
-            .filter_map(Value::as_str)
-            .map(|item| item.trim().to_ascii_lowercase())
+            .filter_map(|item| match item {
+                Value::String(text) => Some(text.trim().to_ascii_lowercase()),
+                Value::Object(object) => object
+                    .get("input")
+                    .or_else(|| object.get("inputs"))
+                    .or_else(|| object.get("modalities"))
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(|item| item.trim().to_ascii_lowercase())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    }),
+                _ => None,
+            })
+            .flat_map(|item| {
+                item.split(['+', ',', '/', ' '])
+                    .map(|part| part.trim().to_string())
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+            })
             .collect::<Vec<_>>(),
         Value::String(text) => text
             .split(['+', ',', '/', ' '])
             .map(|item| item.trim().to_ascii_lowercase())
             .filter(|item| !item.is_empty())
             .collect::<Vec<_>>(),
+        Value::Object(object) => object
+            .get("input")
+            .or_else(|| object.get("inputs"))
+            .or_else(|| object.get("modalities"))
+            .and_then(parse_modalities)
+            .unwrap_or_default(),
         _ => return None,
     };
     let values = dedup_preserve(values.into_iter().filter(|item| !item.is_empty()).collect());
@@ -1270,7 +1306,10 @@ fn parse_list_capabilities(item: &Value) -> ModelCapabilityOverride {
             "inputModalities",
             "capabilities.input_modalities",
             "architecture.input_modalities",
+            "modalities.input",
             "modalities",
+            "architecture.modalities.input",
+            "architecture.modalities",
             "modality",
         ],
     )
@@ -1293,12 +1332,14 @@ fn parse_list_capabilities(item: &Value) -> ModelCapabilityOverride {
     );
     if vision.is_none() {
         if let Some(modalities) = &input_modalities {
-            if modalities
-                .iter()
-                .any(|item| item == "image" || item == "images" || item == "vision")
-            {
-                vision = Some(true);
-            }
+            // An explicit input-modality list that lacks image/vision is real
+            // catalog metadata for a text-only model; record it as false so
+            // the composer warns before sending an image.
+            vision = Some(
+                modalities
+                    .iter()
+                    .any(|item| item == "image" || item == "images" || item == "vision"),
+            );
         }
     }
     if vision.is_none()
@@ -1334,7 +1375,13 @@ fn parse_list_capabilities(item: &Value) -> ModelCapabilityOverride {
             "capabilities.thinking.levels",
             "reasoning_efforts",
             "reasoningEfforts",
+            "reasoning_levels",
+            "reasoningLevels",
             "supported_reasoning_efforts",
+            "supported_reasoning_levels",
+            "supportedReasoningLevels",
+            "capabilities.reasoning_levels",
+            "capabilities.reasoning.levels",
             "thinking_levels",
             "thinkingLevels",
             "thinking_level_map",
@@ -1427,6 +1474,52 @@ mod tests {
             caps.reasoning.thinking_budget.source,
             CapabilitySource::Override
         );
+    }
+
+    #[test]
+    fn parses_reasoning_levels_and_object_modalities_from_catalog() {
+        let item = serde_json::json!({
+            "id": "opencode-go/deepseek-v4.1-flash-free",
+            "context_length": 200000,
+            "max_output_tokens": 32000,
+            "reasoning": true,
+            "reasoning_levels": ["low", "high", "max"],
+            "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}, {"effort": "max"}],
+            "modalities": {"input": ["text", "image"], "output": ["text"]},
+            "supported_parameters": ["tools", "tool_choice", "reasoning"]
+        });
+        let caps = parse_list_capabilities(&item);
+        assert_eq!(
+            caps.reasoning_efforts,
+            Some(vec!["low".into(), "high".into(), "max".into()])
+        );
+        assert_eq!(caps.reasoning_supported, Some(true));
+        assert_eq!(
+            caps.input_modalities,
+            Some(vec!["text".into(), "image".into()])
+        );
+        assert_eq!(caps.vision, Some(true));
+        assert_eq!(caps.context_window, Some(200000));
+        assert_eq!(caps.max_output_tokens, Some(32000));
+
+        let objects_only = serde_json::json!({
+            "id": "custom",
+            "supported_reasoning_levels": [{"effort": "high"}, {"level": "low"}]
+        });
+        let caps = parse_list_capabilities(&objects_only);
+        assert_eq!(
+            caps.reasoning_efforts,
+            Some(vec!["high".into(), "low".into()])
+        );
+        assert_eq!(caps.reasoning_supported, Some(true));
+
+        let text_only = serde_json::json!({
+            "id": "text-only",
+            "modalities": {"input": ["text"], "output": ["text"]}
+        });
+        let caps = parse_list_capabilities(&text_only);
+        assert_eq!(caps.input_modalities, Some(vec!["text".into()]));
+        assert_eq!(caps.vision, Some(false));
     }
 
     #[test]

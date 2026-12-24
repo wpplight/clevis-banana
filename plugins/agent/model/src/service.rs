@@ -399,6 +399,13 @@ impl ModelService {
         self.registry.redacted_config()
     }
 
+    /// Runs a minimal non-streaming completion against a provider route for
+    /// the settings page connectivity check. Does not emit stream snapshots.
+    pub fn test_connection(&self, request: ChatRequest) -> Result<ChatResponse, ProviderError> {
+        let (provider, _) = self.registry.resolve(&request)?;
+        provider.complete(&request, &CancelToken::new())
+    }
+
     pub fn stream_chat(&self, request: ChatRequest) -> Result<Vec<Vec<u8>>, ProviderError> {
         let (provider, _) = self.registry.resolve(&request)?;
         let mut events = Vec::new();

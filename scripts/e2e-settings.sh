@@ -108,7 +108,8 @@ for pair in "agent-tools:/agent/ui" "agent-ui:/ui/render/r-gpui" \
             "agent-runtime:/agent/tools" "agent-runtime:/ui/agent-banana-state" \
             "agent-banana:/agent/runtime" "agent-banana:/agent/context" \
             "agent-banana:/agent/workspace" "agent-banana:/ui/agent-banana-state" \
-            "agent-banana:/ui/bridge" "agent-banana:/agent/model" "agent-model:/common/storage" "agent-model:/ui/agent-banana-state"; do
+            "agent-banana:/ui/bridge" "agent-banana:/agent/model" \
+            "agent-banana:/common/storage" "agent-model:/common/storage" "agent-model:/ui/agent-banana-state"; do
   plugin="${pair%%:*}"
   target="${pair#*:}"
   "$CLEVIS" grant "$plugin" "$target" --socket "$SOCK" >/dev/null

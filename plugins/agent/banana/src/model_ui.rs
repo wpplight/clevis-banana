@@ -100,6 +100,16 @@ pub(super) struct ModelDiscoveredView {
     pub efforts: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_supported: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct ModelTestResultView {
+    pub ok: bool,
+    pub provider: String,
+    pub latency_ms: u64,
+    pub message: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -139,9 +149,15 @@ pub(super) struct ModelUiState {
     pub discover_error: Option<String>,
     pub discover_notice: Option<String>,
     pub menu_open: bool,
+    pub menu_search: String,
+    /// Level-two model selector: the provider/model whose effort levels are
+    /// being chosen before the selection is applied.
+    pub menu_effort_model: Option<String>,
+    pub menu_info_model: Option<String>,
     pub panel_open: bool,
     pub editing: Option<String>,
     pub draft: ModelDraft,
+    pub test_result: Option<ModelTestResultView>,
     pub api_key_clear_toggle: bool,
     pub last_stream_poll: Option<Instant>,
     pub last_stream_poll_error: Option<String>,
@@ -220,6 +236,12 @@ pub(super) fn refresh_model_state(shared: &Shared) {
     match (providers, config) {
         (Ok(providers), Ok(config)) => {
             apply_model_snapshot(&mut ui.model, &providers, &config);
+            if ui.model.editing.is_none() {
+                let active = ui.active_session_id.clone();
+                let (editing, draft) = initial_editing(&ui, &active);
+                ui.model.editing = editing;
+                ui.model.draft = draft;
+            }
             let transport_error = ui
                 .model
                 .error
@@ -317,22 +339,6 @@ fn provider_kind_label(kind: &str) -> &str {
     }
 }
 
-fn short_model_label(model: &str) -> String {
-    let trimmed = model.trim();
-    if trimmed.is_empty() {
-        return "no model".into();
-    }
-    if trimmed.len() <= 34 {
-        return trimmed.to_string();
-    }
-    let tail = trimmed.rsplit('/').next().unwrap_or(trimmed);
-    if tail.len() <= 34 {
-        tail.to_string()
-    } else {
-        truncate_bytes(tail, 32)
-    }
-}
-
 pub(super) fn provider_is_configured(provider: &ModelProviderView) -> bool {
     provider.kind != "mock" || provider.allow_mock_test
 }
@@ -413,7 +419,7 @@ pub(super) fn effective_selection(ui: &UiState, session_id: &str) -> ModelSelect
 pub(super) fn selector_label(ui: &UiState, session_id: &str) -> String {
     let selection = effective_selection(ui, session_id);
     let Some(provider_name) = selection.provider.as_deref() else {
-        return "模型未配置 ▾".into();
+        return "模型未配置 ˅".into();
     };
     let summary = ui
         .model
@@ -422,7 +428,7 @@ pub(super) fn selector_label(ui: &UiState, session_id: &str) -> String {
         .find(|provider| provider.name == provider_name);
     if let Some(provider) = summary {
         if provider.kind == "mock" && !provider.allow_mock_test {
-            return "模型未配置 ▾".into();
+            return "模型未配置 ˅".into();
         }
     }
     let provider_label = if provider_name == "default" {
@@ -432,53 +438,83 @@ pub(super) fn selector_label(ui: &UiState, session_id: &str) -> String {
     } else {
         provider_name.to_string()
     };
-    let model_label = short_model_label(selection.model.as_deref().unwrap_or(""));
-    let effort = selection
+    let model_label = selection
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("no model");
+    let mut label = format!("{provider_label}/{model_label}");
+    if let Some(effort) = selection
         .effort
         .as_deref()
-        .map(|value| format!(" {}", value.trim()))
-        .unwrap_or_default();
-    truncate_bytes(&format!("{provider_label} · {model_label}{effort} ▾"), 72)
-}
-
-pub(super) fn effort_levels(ui: &UiState, selection: &ModelSelectionView) -> Vec<String> {
-    if let Some(model) = selection.model.as_deref() {
-        if let Some(discovered) = ui.model.discovered.iter().find(|item| item.id == model) {
-            if !discovered.efforts.is_empty() {
-                return discovered.efforts.clone();
-            }
-        }
-    }
-    vec!["low".into(), "medium".into(), "high".into(), "max".into()]
-}
-
-pub(super) fn model_menu_options(ui: &UiState, provider_name: &str) -> Vec<(String, bool)> {
-    let mut options: Vec<(String, bool)> = Vec::new();
-    if let Some(config) = ui
-        .model
-        .config_doc
-        .get("providers")
-        .and_then(|p| p.get(provider_name))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
     {
-        if let Some(model) = config.get("model").and_then(Value::as_str) {
-            if !model.trim().is_empty() {
-                options.push((model.trim().to_string(), false));
-            }
-        }
+        label.push_str(&format!(" · {effort}"));
+    }
+    label.push_str(" ˅");
+    truncate_bytes(&label, 80)
+}
+
+/// Vision capability for the current session model when it is known from
+/// real catalog/discovery metadata. Unknown capabilities stay `None`.
+pub(super) fn vision_support(ui: &UiState, selection: &ModelSelectionView) -> Option<bool> {
+    let provider_name = selection.provider.as_deref()?;
+    let provider = ui
+        .model
+        .providers
+        .iter()
+        .find(|provider| provider.name == provider_name)?;
+    if provider.kind == "mock" {
+        return Some(false);
     }
     if ui.model.discovered_provider.as_deref() == Some(provider_name) {
-        for item in &ui.model.discovered {
-            if options.len() >= 8 {
-                break;
-            }
-            if !options.iter().any(|(existing, _)| existing == &item.id) {
-                options.push((item.id.clone(), true));
-            }
+        let model = selection.model.as_deref()?;
+        if let Some(item) = ui.model.discovered.iter().find(|item| item.id == model) {
+            return item.vision;
         }
     }
-    // Make sure the currently selected model is always listed, even if the
-    // discovery list was truncated.
-    options
+    None
+}
+
+pub(super) fn check_images_ready(shared: &Shared, session_id: &str) -> Option<ChatErrorView> {
+    let ui = shared.lock_ui();
+    let has_images = ui
+        .chats
+        .get(session_id)
+        .map(|chat| !chat.pending_images.is_empty())
+        .unwrap_or(false);
+    if !has_images {
+        return None;
+    }
+    let selection = effective_selection(&ui, session_id);
+    if vision_support(&ui, &selection) == Some(false) {
+        let provider = selection.provider.as_deref().unwrap_or("default");
+        let model = selection.model.as_deref().unwrap_or("unknown");
+        return Some(ChatErrorView {
+            code: "MODEL_NO_VISION".into(),
+            message: format!(
+                "Selected model {provider}/{model} does not support image input. Pick a vision-capable model in the model selector, or configure one in Models settings."
+            ),
+            tool: None,
+        });
+    }
+    None
+}
+
+/// Real effort granularity for the selected model. Returns an empty list
+/// when the catalog has no reasoning-effort metadata (nothing is fabricated).
+pub(super) fn effort_levels(ui: &UiState, selection: &ModelSelectionView) -> Vec<String> {
+    let Some(model) = selection.model.as_deref() else {
+        return Vec::new();
+    };
+    ui.model
+        .discovered
+        .iter()
+        .find(|item| item.id == model)
+        .map(|item| item.efforts.clone())
+        .unwrap_or_default()
 }
 
 pub(super) fn check_model_ready(shared: &Shared, session_id: &str) -> Option<ChatErrorView> {
@@ -652,7 +688,7 @@ fn handle_model_discover(
         .map(str::to_string);
     let (discover_payload, provider_key) = {
         let ui = shared.lock_ui();
-        if ui.model.panel_open {
+        if ui.model.panel_open || request.surface_id == MODELS_SURFACE_ID {
             let draft = ui.model.draft.clone();
             let mut payload = json!({
                 "protocol": if draft.kind.trim().is_empty() { "openai_chat_completions" } else { draft.kind.trim() },
@@ -735,11 +771,15 @@ fn handle_model_discover(
                             let reasoning_supported = item
                                 .pointer("/capabilities/reasoning/supported/value")
                                 .and_then(Value::as_bool);
+                            let vision = item
+                                .pointer("/capabilities/vision/value")
+                                .and_then(Value::as_bool);
                             Some(ModelDiscoveredView {
                                 id,
                                 display_name,
                                 efforts,
                                 reasoning_supported,
+                                vision,
                             })
                         })
                         .collect()
@@ -956,12 +996,344 @@ pub(super) fn handle_action(
         "model.menu.toggle" => {
             let mut ui = shared.lock_ui();
             ui.model.menu_open = !ui.model.menu_open;
+            if ui.model.menu_open {
+                ui.model.menu_search.clear();
+                ui.model.menu_effort_model = None;
+                ui.model.menu_info_model = None;
+            } else {
+                ui.model.menu_effort_model = None;
+                ui.model.menu_search.clear();
+            }
             Ok(json!({"menu_open": ui.model.menu_open}))
         }
         "model.menu.close" => {
             let mut ui = shared.lock_ui();
             ui.model.menu_open = false;
+            ui.model.menu_search.clear();
+            ui.model.menu_effort_model = None;
+            ui.model.menu_info_model = None;
             Ok(json!({"menu_open": false}))
+        }
+        "model.menu.search" => {
+            let text = match &request.value {
+                Some(Value::String(text)) => text.clone(),
+                _ => String::new(),
+            };
+            let mut ui = shared.lock_ui();
+            ui.model.menu_search = truncate_bytes(text.trim(), 80);
+            Ok(json!({"search": ui.model.menu_search}))
+        }
+        "model.menu.pick_model" => {
+            let provider = request
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("provider"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let model = request
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("model"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if model.is_empty() {
+                return Ok(json!({"ok": false, "error": "missing model"}));
+            }
+            let mut ui = shared.lock_ui();
+            let session_id = ui.active_session_id.clone();
+            if session_id.is_empty() {
+                return Ok(json!({"ok": false, "error": "no active session"}));
+            }
+            let mut selection = effective_selection(&ui, &session_id);
+            if !provider.is_empty() {
+                selection.provider = Some(provider);
+            }
+            selection.model = Some(model.clone());
+            selection.effort = None;
+            ui.model_selections
+                .insert(session_id.clone(), selection.clone());
+            ui.model.menu_open = true;
+            ui.model.menu_effort_model = Some(model.clone());
+            ui.model.menu_info_model = None;
+            Ok(
+                json!({"ok": true, "model": model, "selection": effective_selection(&ui, &session_id)}),
+            )
+        }
+        "model.menu.back" => {
+            let mut ui = shared.lock_ui();
+            ui.model.menu_effort_model = None;
+            Ok(json!({"ok": true}))
+        }
+        "model.menu.info" => {
+            let model = request
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("model"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let mut ui = shared.lock_ui();
+            if ui.model.menu_info_model.as_deref() == Some(model.as_str()) {
+                ui.model.menu_info_model = None;
+            } else if !model.is_empty() {
+                ui.model.menu_info_model = Some(model);
+            }
+            Ok(json!({"info": ui.model.menu_info_model}))
+        }
+        "model.delete_provider" => {
+            let provider = request
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("provider"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if provider.is_empty() {
+                return Ok(json!({"ok": false, "error": "missing provider"}));
+            }
+            let config_doc = {
+                let ui = shared.lock_ui();
+                let mut document = ui.model.config_doc.clone();
+                let current_default = document
+                    .get("default")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let (removed, empty, next) = {
+                    let Some(providers) =
+                        document.get_mut("providers").and_then(Value::as_object_mut)
+                    else {
+                        return Ok(json!({"ok": false, "error": "no provider configuration"}));
+                    };
+                    let removed = providers.remove(&provider).is_some();
+                    (
+                        removed,
+                        providers.is_empty(),
+                        providers.keys().next().cloned(),
+                    )
+                };
+                if !removed {
+                    return Ok(
+                        json!({"ok": false, "error": format!("unknown provider {provider}")}),
+                    );
+                }
+                if empty {
+                    return Ok(json!({"ok": false, "error": "at least one provider must remain"}));
+                }
+                if current_default.as_deref() == Some(provider.as_str()) {
+                    if let Some(next) = next {
+                        document["default"] = json!(next);
+                    }
+                }
+                document
+            };
+            match invoke_model(
+                shared,
+                rpc::imports::agent_model::CONFIG_SET,
+                &json!({"config": config_doc}),
+            ) {
+                Ok(_) => {
+                    refresh_model_state(shared);
+                    let mut ui = shared.lock_ui();
+                    if ui.model.editing.as_deref() == Some(provider.as_str()) {
+                        ui.model.editing = None;
+                        ui.model.draft = ModelDraft::default();
+                    }
+                    let names: Vec<String> = ui
+                        .model
+                        .config_doc
+                        .get("providers")
+                        .and_then(Value::as_object)
+                        .map(|providers| providers.keys().cloned().collect())
+                        .unwrap_or_default();
+                    if ui
+                        .model
+                        .editing
+                        .as_deref()
+                        .map(str::is_empty)
+                        .unwrap_or(false)
+                    {
+                        if let Some(first) = names.first() {
+                            let draft = draft_from_provider(&ui, first);
+                            ui.model.editing = Some(first.clone());
+                            ui.model.draft = draft;
+                        }
+                    }
+                    ui.model.error = None;
+                    ui.model.notice = Some(format!("Deleted provider {provider}"));
+                    Ok(json!({"ok": true, "deleted": provider}))
+                }
+                Err(error) => {
+                    let message = format!("{}: {}", error.code, error.message);
+                    let mut ui = shared.lock_ui();
+                    ui.model.error = Some(truncate_bytes(&message, 600));
+                    ui.model.notice = None;
+                    Ok(json!({"ok": false, "error": truncate_bytes(&message, 600)}))
+                }
+            }
+        }
+        "model.redaction.toggle" => {
+            let provider = request
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("provider"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let (provider, mut document, enabled) = {
+                let ui = shared.lock_ui();
+                let provider = if provider.is_empty() {
+                    ui.model.editing.clone().unwrap_or_default()
+                } else {
+                    provider
+                };
+                if provider.is_empty() {
+                    return Ok(json!({"ok": false, "error": "select a provider first"}));
+                }
+                let document = ui.model.config_doc.clone();
+                let current = document
+                    .get("providers")
+                    .and_then(|providers| providers.get(&provider))
+                    .and_then(|provider| {
+                        provider
+                            .get("redaction_enabled")
+                            .and_then(Value::as_bool)
+                            .or_else(|| {
+                                provider
+                                    .get("egress")
+                                    .and_then(|egress| egress.get("enabled"))
+                                    .and_then(Value::as_bool)
+                            })
+                    })
+                    .unwrap_or(false);
+                (provider, document, !current)
+            };
+            {
+                let mut doc = document.clone();
+                let Some(map) = doc.as_object_mut() else {
+                    return Ok(json!({"ok": false, "error": "invalid configuration"}));
+                };
+                let providers = map
+                    .entry("providers".to_string())
+                    .or_insert_with(|| json!({}));
+                if !providers.is_object() {
+                    *providers = json!({});
+                }
+                let provider_map = providers.as_object_mut().unwrap();
+                let provider_entry = provider_map
+                    .entry(provider.clone())
+                    .or_insert_with(|| json!({}));
+                if !provider_entry.is_object() {
+                    *provider_entry = json!({});
+                }
+                let egress = provider_entry
+                    .as_object_mut()
+                    .unwrap()
+                    .entry("egress".to_string())
+                    .or_insert_with(|| json!({}));
+                if !egress.is_object() {
+                    *egress = json!({});
+                }
+                egress
+                    .as_object_mut()
+                    .unwrap()
+                    .insert("enabled".into(), json!(enabled));
+                document = doc;
+            }
+            match invoke_model(
+                shared,
+                rpc::imports::agent_model::CONFIG_SET,
+                &json!({"config": document}),
+            ) {
+                Ok(_) => {
+                    refresh_model_state(shared);
+                    let mut ui = shared.lock_ui();
+                    ui.model.error = None;
+                    ui.model.notice = Some(format!(
+                        "Outbound redaction {} for {provider}",
+                        if enabled { "enabled" } else { "disabled" }
+                    ));
+                    Ok(json!({"ok": true, "redaction_enabled": enabled}))
+                }
+                Err(error) => {
+                    let message = format!("{}: {}", error.code, error.message);
+                    let mut ui = shared.lock_ui();
+                    ui.model.error = Some(truncate_bytes(&message, 600));
+                    ui.model.notice = None;
+                    Ok(json!({"ok": false, "error": truncate_bytes(&message, 600)}))
+                }
+            }
+        }
+        "model.test" => {
+            let provider = request
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("provider"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let model = request
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.get("model"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let result = invoke_model(
+                shared,
+                rpc::imports::agent_model::TEST,
+                &json!({"provider": provider, "model": model}),
+            );
+            match result {
+                Ok(value) => {
+                    let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                    let latency_ms = value.get("latency_ms").and_then(Value::as_u64).unwrap_or(0);
+                    let message = if ok {
+                        format!(
+                            "Connected in {}ms{}",
+                            latency_ms,
+                            value
+                                .get("preview")
+                                .and_then(Value::as_str)
+                                .filter(|text| !text.trim().is_empty())
+                                .map(|text| format!(" · reply: {}", truncate_bytes(text, 80)))
+                                .unwrap_or_default()
+                        )
+                    } else {
+                        value
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| "connection test failed".into())
+                    };
+                    let mut ui = shared.lock_ui();
+                    ui.model.test_result = Some(ModelTestResultView {
+                        ok,
+                        provider: provider.clone(),
+                        latency_ms,
+                        message: truncate_bytes(&message, 240),
+                    });
+                    Ok(
+                        json!({"ok": ok, "message": truncate_bytes(&message, 240), "latency_ms": latency_ms}),
+                    )
+                }
+                Err(error) => {
+                    let message = format!("{}: {}", error.code, error.message);
+                    let mut ui = shared.lock_ui();
+                    ui.model.test_result = Some(ModelTestResultView {
+                        ok: false,
+                        provider: provider.clone(),
+                        latency_ms: 0,
+                        message: truncate_bytes(&message, 240),
+                    });
+                    Ok(json!({"ok": false, "error": truncate_bytes(&message, 240)}))
+                }
+            }
         }
         "model.refresh" => {
             refresh_model_state(shared);
@@ -1093,6 +1465,14 @@ pub(super) fn handle_action(
                         return Ok(json!({"ok": false, "error": "missing model"}));
                     }
                     selection.model = Some(model.to_string());
+                    selection.effort = None;
+                    ui.model_selections
+                        .insert(session_id.clone(), selection.clone());
+                    ui.model.menu_open = true;
+                    ui.model.menu_effort_model = Some(model.to_string());
+                    return Ok(
+                        json!({"ok": true, "level": "effort", "selection": effective_selection(&ui, &session_id)}),
+                    );
                 }
                 "model.select_effort" => {
                     let effort = request
@@ -1100,17 +1480,21 @@ pub(super) fn handle_action(
                         .as_ref()
                         .and_then(|payload| payload.get("effort"))
                         .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if effort.is_empty() {
-                        return Ok(json!({"ok": false, "error": "missing effort"}));
-                    }
-                    selection.effort = Some(effort.to_string());
+                        .unwrap_or("")
+                        .trim();
+                    selection.effort = if effort.is_empty() {
+                        None
+                    } else {
+                        Some(effort.to_string())
+                    };
                 }
                 _ => {}
             }
             ui.model_selections
                 .insert(session_id.clone(), selection.clone());
             ui.model.menu_open = false;
+            ui.model.menu_effort_model = None;
+            ui.model.menu_info_model = None;
             Ok(json!({"ok": true, "selection": effective_selection(&ui, &session_id)}))
         }
         _ => Ok(json!({"ok": false, "error": "unknown model action"})),

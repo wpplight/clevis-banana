@@ -86,6 +86,15 @@ impl ChatProvider for MockProvider {
         if cancel.is_cancelled() {
             return Err(ProviderError::cancelled().with_provider("mock"));
         }
+        if request
+            .messages
+            .iter()
+            .any(|message| !message.images.is_empty())
+        {
+            return Err(ProviderError::invalid_request(
+                "mock provider does not support image input; configure a vision-capable provider/model",
+            ));
+        }
         let input_chars = request
             .messages
             .iter()
@@ -369,5 +378,31 @@ mod tests {
         assert!(response.tool_calls.is_empty());
         assert!(response.usage.input_tokens > 0);
         assert!(response.usage.output_tokens > 0);
+    }
+}
+
+#[cfg(test)]
+mod image_payload_tests {
+    use super::*;
+    use crate::types::{ChatMessage, ImagePart};
+    #[test]
+    fn mock_provider_explicitly_rejects_image_input() {
+        let mut message = ChatMessage::user("describe this");
+        message.images = vec![ImagePart::new("img-1.png", "image/png", vec![1, 2, 3, 4])];
+        let request = crate::types::ChatRequest {
+            messages: vec![message],
+            ..Default::default()
+        };
+        let error = crate::provider::ChatProvider::complete(
+            &super::MockProvider,
+            &request,
+            &CancelToken::new(),
+        )
+        .unwrap_err();
+        assert!(
+            error.message.contains("does not support image input"),
+            "{}",
+            error.message
+        );
     }
 }

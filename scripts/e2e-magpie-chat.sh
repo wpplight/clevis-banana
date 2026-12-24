@@ -100,6 +100,7 @@ import os
 import subprocess
 import sys
 import time
+import io
 import urllib.error
 import urllib.request
 
@@ -292,6 +293,7 @@ def grant_all():
         ("agent-banana", "/ui/agent-banana-state"),
         ("agent-banana", "/ui/bridge"),
         ("agent-banana", "/agent/model"),
+        ("agent-banana", "/common/storage"),
         ("agent-model", "/common/storage"),
         ("agent-model", "/ui/agent-banana-state"),
     ]:
@@ -477,6 +479,45 @@ def wait_element_synced(surface_id, node_id, timeout=5):
     raise AssertionError(f"r-gpui did not sync {surface_id}:{node_id}; last={last}")
 
 
+def wait_r_gpui_elements(predicate, desc="renderer elements", timeout=12):
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        try:
+            elements = r_gpui_elements()
+            last = elements
+            if predicate(elements):
+                return elements
+        except AssertionError as error:
+            last = str(error)
+        time.sleep(0.1)
+    raise AssertionError(f"timed out waiting for {desc}; last={str(last)[:2000]}")
+
+
+def find_window():
+    found = subprocess.run(
+        ["xdotool", "search", "--onlyvisible", "--pid", str(host.pid)],
+        check=True,
+        text=True,
+        capture_output=True,
+    ).stdout.split()
+    best = None
+    for wid in found:
+        geometry = subprocess.run(
+            ["xdotool", "getwindowgeometry", "--shell", wid],
+            check=True,
+            text=True,
+            capture_output=True,
+        ).stdout
+        values = dict(line.split("=", 1) for line in geometry.strip().splitlines())
+        width, height = int(values["WIDTH"]), int(values["HEIGHT"])
+        if width > 0 and height > 0 and (best is None or width * height > best[0]):
+            best = (width * height, wid, width, height)
+    if best is None or best[2] < 800 or best[3] < 500:
+        raise AssertionError(f"GPUI window not found: {best}")
+    return best[1], best[2], best[3]
+
+
 def screenshot_non_black(name):
     path = os.path.join(OUT_DIR, name)
     result = call("/ui/render/r-gpui", "screenshot", {"out": path})
@@ -562,23 +603,49 @@ try:
     save_json("surface-unconfigured.json", unconfigured_surface)
     print("unconfigured: visible MODEL_NOT_CONFIGURED feedback, no mock reply")
 
-    print("== magpie e2e 1: configure provider/model/effort/headers from the home model panel ==")
+    print("== magpie e2e 1: Models settings category configures provider/model/effort/headers ==")
+    sync = sync_bridge()
+    models_surface = require_surface(sync, "banana.models")
+    models_contrib = models_surface.get("contribution") or {}
+    assert models_contrib.get("window") == "settings", models_contrib
+    assert models_contrib.get("category") == "models", models_contrib
+    assert models_contrib.get("title") == "Models", models_contrib
+    assert find_node(models_surface, "banana.model.field.base_url") is not None, models_surface
+    # The selector's Models settings entry opens the settings shell on the Models category.
     bridge_action("banana.home", "banana.model.selector", "model.menu.toggle")
     wait_surface(
         "banana.home",
         lambda s: find_node(s, "banana.model.menu") is not None
-        and find_node(s, "banana.model.panel.open") is not None,
-        desc="model selector dropdown menu",
+        and find_node(s, "banana.model.menu.open_settings") is not None,
+        desc="model selector menu with Models settings entry",
     )
-    bridge_action("banana.home", "banana.model.panel.open", "model.panel.open")
-    wait_surface(
-        "banana.home",
-        lambda s: find_node(s, "banana.model.config_panel") is not None
-        and find_node(s, "banana.model.field.base_url") is not None
-        and find_node(s, "banana.messages") is None,
-        desc="model settings panel",
+    wait_element_synced("banana.home", "banana.model.menu.open_settings")
+    call(
+        "/ui/render/r-gpui",
+        "click",
+        {"id": "remote:agent-banana/banana.home:banana.model.menu.open_settings"},
     )
-    bridge_action("banana.home", "banana.model.provider.new", "model.edit.new")
+    wait_r_gpui_elements(
+        lambda elements: any(
+            e.get("id") == "shell.settings.orb" for e in elements.get("elements", [])
+        ),
+        desc="settings shell opened from the model menu",
+    )
+    call("/ui/render/r-gpui", "click", {"id": "shell.settings.category.models"})
+    wait_r_gpui_elements(
+        lambda elements: any(
+            e.get("id") == "remote:agent-banana/banana.models:banana.model.field.base_url"
+            and e.get("surface_id") == "banana.models"
+            for e in elements.get("elements", [])
+        ),
+        desc="Models category rendered in the settings shell",
+    )
+    call("/ui/render/r-gpui", "screenshot", {"out": os.path.join(OUT_DIR, "models-settings.png")})
+    call("/ui/render/r-gpui", "click", {"id": "shell.settings.orb"})
+    time.sleep(0.4)
+    bridge_action("banana.home", "banana.model.menu.close", "model.menu.close")
+
+    bridge_action("banana.models", "banana.model.provider.new", "model.edit.new")
     for node_id, value in [
         ("banana.model.field.name", "magpie"),
         ("banana.model.field.base_url", MAGPIE_URL),
@@ -586,25 +653,49 @@ try:
         ("banana.model.field.model", model),
         ("banana.model.field.headers", '{"X-Magpie-Test":"1"}'),
     ]:
-        bridge_action("banana.home", node_id, "model.draft", value, True)
+        bridge_action("banana.models", node_id, "model.draft", value, True)
     kind_button = wait_surface(
-        "banana.home",
-        lambda s: find_node(s, "banana.model.kind.openai_chat_completions") is not None,
-        desc="protocol buttons on model panel",
+        "banana.models",
+        lambda s: find_node(s, "banana.model.kind.openai_chat_completions") is not None
+        and find_node(s, "banana.model.kind.openai_chat_completions").get("selected") is True
+        and (find_node(s, "banana.model.field.name") or {}).get("value") == "magpie",
+        desc="protocol buttons and provider form on Models settings page",
     )[1]
     assert find_node(kind_button, "banana.model.kind.openai_chat_completions").get("selected") is True, kind_button
-    bridge_action("banana.home", "banana.model.draft.effort.3", "model.draft.effort")
-    discover = bridge_action("banana.home", "banana.model.discover", "model.discover")
+    discover = bridge_action("banana.models", "banana.model.discover", "model.discover")
     discover_result = discover.get("result") or {}
     assert discover_result.get("ok") is True and discover_result.get("count", 0) > 0, discover
     _, discovered_surface = wait_surface(
-        "banana.home",
+        "banana.models",
         lambda s: find_node(s, "banana.model.discovered.0") is not None
-        and "Discovered models" in payload_text(s),
-        desc="provider model discovery results in panel",
+        and "Discovered models" in payload_text(s)
+        and find_node(s, "banana.model.draft.effort.0") is not None,
+        desc="provider model discovery results and real effort levels in settings",
     )
     assert model in payload_text(discovered_surface), model
-    save_provider = bridge_action("banana.home", "banana.model.save", "model.save")
+    discovered_nodes = list(walk_nodes(discovered_surface["contribution"]["root"]))
+    discovered_models = [
+        node for node in discovered_nodes if node.get("action") == "model.pick_model"
+    ]
+    assert any("efforts:" in str(node.get("label")) for node in discovered_models), discovered_models
+    chosen_entry = next(
+        (
+            node
+            for node in discovered_models
+            if (node.get("payload") or {}).get("model") == model
+            or model in str(node.get("label"))
+        ),
+        None,
+    )
+    if chosen_entry is not None:
+        assert "efforts:" in str(chosen_entry.get("label")), chosen_entry
+    effort_buttons = [
+        node for node in discovered_nodes if node.get("action") == "model.draft.effort"
+    ]
+    assert effort_buttons and any(node.get("label") == "max" for node in effort_buttons), effort_buttons
+    max_effort = next(node for node in effort_buttons if node.get("label") == "max")
+    bridge_action("banana.models", max_effort["id"], "model.draft.effort")
+    save_provider = bridge_action("banana.models", "banana.model.save", "model.save")
     save_result = save_provider.get("result") or {}
     assert save_result.get("ok") is True, save_provider
     providers = call("/agent/model", "providers", {})
@@ -642,40 +733,18 @@ try:
         "effort": "max",
     }, saved_status.get("active_model_selection")
     print("config UI: saved provider/base URL/api key env/model/effort/headers to host storage without leaking key")
-    bridge_action("banana.home", "banana.model.panel.close", "model.panel.close")
-    wait_surface(
-        "banana.home",
-        lambda s: find_node(s, "banana.model.config_panel") is None
-        and find_node(s, "banana.messages") is not None
-        and find_node(s, "banana.model.selector") is not None,
-        desc="model panel closed back to chat",
-    )
 
-    print("== magpie e2e 1a: API key field saves to host storage without echoing the key ==")
+    print("== magpie e2e 1a: API key field, provider edit/delete, real test connection and redaction toggle ==")
     test_secret = "ui-test-secret-value"
-    bridge_action("banana.home", "banana.model.selector", "model.menu.toggle")
-    wait_surface(
-        "banana.home",
-        lambda s: find_node(s, "banana.model.menu") is not None
-        and find_node(s, "banana.model.panel.open") is not None,
-        desc="model menu reopened for API key test",
-    )
-    bridge_action("banana.home", "banana.model.panel.open", "model.panel.open")
-    wait_surface(
-        "banana.home",
-        lambda s: find_node(s, "banana.model.config_panel") is not None
-        and find_node(s, "banana.model.provider.new") is not None,
-        desc="model panel reopened for API key test",
-    )
-    bridge_action("banana.home", "banana.model.provider.new", "model.edit.new")
+    bridge_action("banana.models", "banana.model.provider.new", "model.edit.new")
     for node_id, value in [
         ("banana.model.field.name", "keytest"),
         ("banana.model.field.base_url", "http://127.0.0.1:9/v1"),
         ("banana.model.field.model", "dummy-model"),
         ("banana.model.field.api_key", test_secret),
     ]:
-        bridge_action("banana.home", node_id, "model.draft", value, True)
-    key_save = bridge_action("banana.home", "banana.model.save", "model.save")
+        bridge_action("banana.models", node_id, "model.draft", value, True)
+    key_save = bridge_action("banana.models", "banana.model.save", "model.save")
     assert (key_save.get("result") or {}).get("ok") is True, key_save
     providers_key = call("/agent/model", "providers", {})
     key_summary = next(
@@ -692,11 +761,10 @@ try:
     assert test_secret not in serialized_key_status, "api_key leaked into UI status"
     assert "api_key" not in config_key["config"]["providers"]["keytest"], config_key
     save_json("config-get-with-keytest.json", config_key)
-    # Restore magpie as the default route after exercising the API key field.
+    # Edit magpie back and make it the default route again.
     panel_surface = wait_surface(
-        "banana.home",
-        lambda s: find_node(s, "banana.model.config_panel") is not None
-        and any(
+        "banana.models",
+        lambda s: any(
             node.get("action") == "model.edit.provider" and node.get("label") == "magpie"
             for node in walk_nodes(s["contribution"]["root"])
         ),
@@ -707,44 +775,133 @@ try:
         for node in walk_nodes(panel_surface["contribution"]["root"])
         if node.get("action") == "model.edit.provider" and node.get("label") == "magpie"
     )
-    bridge_action("banana.home", magpie_button["id"], "model.edit.provider")
-    restore_save = bridge_action("banana.home", "banana.model.save", "model.save")
+    bridge_action("banana.models", magpie_button["id"], "model.edit.provider")
+    restore_save = bridge_action("banana.models", "banana.model.save", "model.save")
     assert (restore_save.get("result") or {}).get("ok") is True, restore_save
     providers = call("/agent/model", "providers", {})
     assert providers.get("default_provider") == "magpie", providers
-    print("api key field: stored (redacted in API/UI), magpie restored as default")
-    bridge_action("banana.home", "banana.model.panel.close", "model.panel.close")
+    # Real connectivity probe from the Models settings page.
     wait_surface(
-        "banana.home",
-        lambda s: find_node(s, "banana.model.config_panel") is None
-        and find_node(s, "banana.model.selector") is not None,
-        desc="model panel closed after API key test",
+        "banana.models",
+        lambda s: find_node(s, "banana.model.test") is not None
+        and (find_node(s, "banana.model.test").get("payload") or {}).get("provider") == "magpie",
+        desc="test connection button on magpie provider",
     )
+    test_click = bridge_action("banana.models", "banana.model.test", "model.test")
+    assert (test_click.get("result") or {}).get("ok") is True, test_click
+    tested_surface = wait_surface(
+        "banana.models",
+        lambda s: "Connection test (magpie)" in payload_text(s) and "Connected" in payload_text(s),
+        timeout=30,
+        desc="real connection test result in Models settings",
+    )[1]
+    save_json("surface-models-tested.json", tested_surface)
+    redaction_button = find_node(tested_surface, "banana.model.redaction")
+    assert redaction_button is not None and "Off" in str(redaction_button.get("label")), redaction_button
+    toggle_on = bridge_action("banana.models", "banana.model.redaction", "model.redaction.toggle")
+    assert (toggle_on.get("result") or {}).get("redaction_enabled") is True, toggle_on
+    assert call("/agent/model", "config_get", {})["config"]["providers"]["magpie"]["redaction_enabled"] is True
+    toggle_off = bridge_action("banana.models", "banana.model.redaction", "model.redaction.toggle")
+    assert (toggle_off.get("result") or {}).get("redaction_enabled") is False, toggle_off
+    assert call("/agent/model", "config_get", {})["config"]["providers"]["magpie"]["redaction_enabled"] is False
+    # Delete the throwaway keytest provider through the settings page.
+    keytest_surface = wait_surface(
+        "banana.models",
+        lambda s: any(
+            node.get("action") == "model.edit.provider" and node.get("label") == "keytest"
+            for node in walk_nodes(s["contribution"]["root"])
+        ),
+        desc="keytest provider button",
+    )[1]
+    keytest_button = next(
+        node
+        for node in walk_nodes(keytest_surface["contribution"]["root"])
+        if node.get("action") == "model.edit.provider" and node.get("label") == "keytest"
+    )
+    bridge_action("banana.models", keytest_button["id"], "model.edit.provider")
+    delete_surface = wait_surface(
+        "banana.models",
+        lambda s: find_node(s, "banana.model.delete") is not None
+        and (find_node(s, "banana.model.delete").get("payload") or {}).get("provider") == "keytest",
+        desc="delete provider button for keytest",
+    )[1]
+    delete_click = bridge_action("banana.models", "banana.model.delete", "model.delete_provider")
+    assert (delete_click.get("result") or {}).get("ok") is True, delete_click
+    providers_deleted = call("/agent/model", "providers", {})
+    assert all(entry.get("name") != "keytest" for entry in providers_deleted.get("providers", [])), providers_deleted
+    assert providers_deleted.get("default_provider") == "magpie", providers_deleted
+    print("api key field: stored redacted; provider edit/delete, real test connection and redaction toggle verified")
 
     print("== magpie e2e 1b: model selector really switches provider/model/effort ==")
     bridge_action("banana.home", "banana.model.selector", "model.menu.toggle")
     _, menu_surface = wait_surface(
         "banana.home",
         lambda s: find_node(s, "banana.model.menu") is not None
+        and find_node(s, "banana.model.menu.search_input") is not None
         and any(
-            node.get("action") == "model.select_provider" and node.get("label") == "magpie"
+            node.get("action") == "model.menu.pick_model"
+            and (node.get("payload") or {}).get("provider") == "magpie"
             for node in walk_nodes(s["contribution"]["root"])
         ),
-        desc="model menu lists the saved provider",
+        desc="grouped model menu lists the saved provider models",
     )
+    menu_nodes = list(walk_nodes(menu_surface["contribution"]["root"]))
     assert any(
-        node.get("action") == "model.select_provider"
-        and node.get("label") == "magpie"
-        and node.get("selected") is True
-        for node in walk_nodes(menu_surface["contribution"]["root"])
-    ), menu_surface
-    assert any(
-        node.get("action") == "model.select_model" and model.split("/")[-1] in str(node.get("label"))
-        for node in walk_nodes(menu_surface["contribution"]["root"])
-    ), menu_surface
-    high_node = next(
+        node.get("type") == "section_header" and "magpie" in str(node.get("title", "")).lower()
+        for node in menu_nodes
+    ), menu_nodes
+    assert any(str(node.get("id", "")).endswith(".effort_tag") for node in menu_nodes), menu_surface
+    assert any(str(node.get("id", "")).endswith(".vision_tag") for node in menu_nodes), menu_surface
+    assert any(node.get("action") == "model.menu.info" for node in menu_nodes), menu_surface
+    # Search filters the real catalog list and clearing restores it.
+    bridge_action("banana.home", "banana.model.menu.search_input", "model.menu.search", "minimax", True)
+    wait_surface(
+        "banana.home",
+        lambda s: any(
+            "minimax" in str(node.get("label", "")).lower()
+            and node.get("action") == "model.menu.pick_model"
+            for node in walk_nodes(s["contribution"]["root"])
+        )
+        and not any(
+            node.get("action") == "model.menu.pick_model"
+            and (node.get("payload") or {}).get("model") == model
+            for node in walk_nodes(s["contribution"]["root"])
+        ),
+        desc="search filters model menu",
+    )
+    bridge_action("banana.home", "banana.model.menu.search_input", "model.menu.search", "", True)
+    _, menu_surface = wait_surface(
+        "banana.home",
+        lambda s: any(
+            node.get("action") == "model.menu.pick_model"
+            and (node.get("payload") or {}).get("model") == model
+            for node in walk_nodes(s["contribution"]["root"])
+        ),
+        desc="model menu restored after clearing search",
+    )
+    pick_node = next(
         node
         for node in walk_nodes(menu_surface["contribution"]["root"])
+        if node.get("action") == "model.menu.pick_model"
+        and (node.get("payload") or {}).get("model") == model
+    )
+    bridge_action("banana.home", pick_node["id"], "model.menu.pick_model")
+    _, effort_surface = wait_surface(
+        "banana.home",
+        lambda s: find_node(s, "banana.model.menu.effort.title") is not None
+        and any(
+            node.get("action") == "model.select_effort" and node.get("label") == "high"
+            for node in walk_nodes(s["contribution"]["root"])
+        )
+        and any(
+            node.get("action") == "model.select_effort" and node.get("label") == "max"
+            for node in walk_nodes(s["contribution"]["root"])
+        ),
+        desc="level-two effort menu shows real catalog levels",
+    )
+    high_node = next(
+        node
+        for node in walk_nodes(effort_surface["contribution"]["root"])
         if node.get("action") == "model.select_effort" and node.get("label") == "high"
     )
     bridge_action("banana.home", high_node["id"], "model.select_effort")
@@ -760,23 +917,45 @@ try:
     bridge_action("banana.home", "banana.model.selector", "model.menu.toggle")
     _, menu_surface = wait_surface(
         "banana.home",
-        lambda s: find_node(s, "banana.model.menu") is not None,
+        lambda s: find_node(s, "banana.model.menu") is not None
+        and any(
+            node.get("action") == "model.menu.pick_model"
+            and (node.get("payload") or {}).get("model") == model
+            for node in walk_nodes(s["contribution"]["root"])
+        ),
         desc="model menu reopened for effort switch",
+    )
+    pick_node = next(
+        node
+        for node in walk_nodes(menu_surface["contribution"]["root"])
+        if node.get("action") == "model.menu.pick_model"
+        and (node.get("payload") or {}).get("model") == model
+    )
+    bridge_action("banana.home", pick_node["id"], "model.menu.pick_model")
+    _, effort_surface = wait_surface(
+        "banana.home",
+        lambda s: any(
+            node.get("action") == "model.select_effort" and node.get("label") == "max"
+            for node in walk_nodes(s["contribution"]["root"])
+        ),
+        desc="effort menu reopened",
     )
     max_node = next(
         node
-        for node in walk_nodes(menu_surface["contribution"]["root"])
+        for node in walk_nodes(effort_surface["contribution"]["root"])
         if node.get("action") == "model.select_effort" and node.get("label") == "max"
     )
     bridge_action("banana.home", max_node["id"], "model.select_effort")
+    expected_label = f"magpie/{model} · max ˅"
     wait_surface(
         "banana.home",
         lambda s: all(
-            node.get("id") != "banana.model.selector" or "max" in str(node.get("label"))
+            node.get("id") != "banana.model.selector"
+            or node.get("label") == expected_label
             for node in walk_nodes(s["contribution"]["root"])
         )
-        and (banana_status().get("model_selection_label") or "").startswith("magpie · "),
-        desc="effort switched to max and selector shows magpie · model max",
+        and (banana_status().get("model_selection_label") or "") == expected_label,
+        desc="effort switched to max and selector shows provider/model · effort",
     )
     selector_label = banana_status().get("model_selection_label")
     print(f"selector: {selector_label}")
@@ -922,6 +1101,154 @@ try:
     assert "local-magpie-placeholder" not in payload_text(home_surface)
     saved_final_status = final_status
     final_status = saved_final_status
+
+    print("== magpie e2e 2b: real clipboard image paste, preview, remove and send ==")
+    png_path = os.path.join(OUT_DIR, "clipboard-image.png")
+    Image.new("RGB", (96, 64), (224, 42, 42)).save(png_path, "PNG")
+    clipboard_helper = r'''
+import sys
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
+
+pixbuf = GdkPixbuf.Pixbuf.new_from_file(sys.argv[1])
+clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+clipboard.set_image(pixbuf)
+clipboard.store()
+print("READY", flush=True)
+loop = GLib.MainLoop()
+GLib.timeout_add_seconds(90, loop.quit)
+loop.run()
+'''
+    clipboard_env = os.environ.copy()
+    clipboard_env.pop("WAYLAND_DISPLAY", None)
+    clipboard_env["GDK_BACKEND"] = "x11"
+    clipboard = subprocess.Popen(
+        [sys.executable, "-c", clipboard_helper, png_path],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=clipboard_env,
+    )
+    ready = clipboard.stdout.readline().strip()
+    assert ready == "READY", (ready, clipboard.stderr.read()[:800])
+    window, win_w, win_h = find_window()
+    subprocess.run(["xdotool", "windowfocus", "--sync", window], check=True)
+    time.sleep(0.3)
+    # Click inside the composer input so GPUI definitely focuses it before Ctrl+V.
+    subprocess.run(
+        ["xdotool", "mousemove", "--window", window, str(win_w // 2), str(win_h - 108)],
+        check=True,
+    )
+    time.sleep(0.25)
+    subprocess.run(["xdotool", "click", "1"], check=True)
+    time.sleep(0.35)
+    subprocess.run(["xdotool", "click", "1"], check=True)
+    time.sleep(0.35)
+    subprocess.run(["xdotool", "key", "--delay", "80", "ctrl+v"], check=True)
+    time.sleep(0.5)
+    _, attachment_surface = wait_surface(
+        "banana.home",
+        lambda s: find_node(s, "banana.composer.attachments") is not None
+        and find_node(s, "banana.composer.attachment.0.image") is not None
+        and str(find_node(s, "banana.composer.attachment.0.image").get("src", "")).startswith("data:image/png;base64,"),
+        desc="pasted image thumbnail in composer",
+    )
+    save_json("surface-clipboard-attachment.json", attachment_surface)
+    screenshot_non_black("magpie-clipboard-attachment.png")
+    remove_node = find_node(attachment_surface, "banana.composer.attachment.0.remove")
+    assert remove_node is not None and remove_node.get("action") == "chat.remove_image", remove_node
+    bridge_action("banana.home", "banana.composer.attachment.0.remove", "chat.remove_image")
+    wait_surface(
+        "banana.home",
+        lambda s: find_node(s, "banana.composer.attachments") is None,
+        desc="attachment removed from composer",
+    )
+    subprocess.run(["xdotool", "windowfocus", "--sync", window], check=True)
+    time.sleep(0.2)
+    subprocess.run(["xdotool", "key", "--delay", "80", "ctrl+v"], check=True)
+    wait_surface(
+        "banana.home",
+        lambda s: find_node(s, "banana.composer.attachments") is not None
+        and find_node(s, "banana.composer.attachment.0.image") is not None,
+        desc="pasted image reattached",
+    )
+    image_goal = "If an image is attached to this message, reply with exactly IMAGE_SEEN. Otherwise reply NO_IMAGE."
+    image_submit = bridge_action("banana.home", "banana.input", "chat.send", image_goal, True)
+    assert image_submit["result"] == {"submitted": True}, image_submit
+    deadline = time.time() + 150
+    image_chat = None
+    while time.time() < deadline:
+        current = banana_status()
+        chat = current.get("chat", {})
+        status = chat.get("status")
+        if status in ("error", "denied", "timeout", "max_steps", "cancelled"):
+            raise AssertionError(
+                "image chat failed: "
+                + json.dumps({"status": status, "error": chat.get("error")}, ensure_ascii=False)
+            )
+        entries_now = history()["entries"]
+        if status == "completed" and chat.get("error") is None:
+            image_users = [
+                e for e in entries_now if e.get("role") == "user" and e.get("content") == image_goal
+            ]
+            image_answers = [
+                e
+                for e in entries_now
+                if e.get("role") == "assistant"
+                and not e.get("tool_calls")
+                and (e.get("content") or "").strip()
+            ]
+            if image_users and image_answers and image_users[-1].get("images"):
+                image_chat = current
+                break
+        time.sleep(0.2)
+    if image_chat is None:
+        raise AssertionError("timed out waiting for image chat completion")
+    image_entries = history()["entries"]
+    image_user_entry = next(
+        e
+        for e in reversed(image_entries)
+        if e.get("role") == "user" and e.get("content") == image_goal
+    )
+    assert len(image_user_entry.get("images") or []) == 1, image_user_entry
+    image_meta = image_user_entry["images"][0]
+    assert (
+        image_meta.get("mime") == "image/png"
+        and image_meta.get("width") == 96
+        and image_meta.get("height") == 64
+        and "key" in image_meta
+        and "data_uri" not in image_meta
+    ), image_meta
+    serialized_history = json.dumps(image_entries, ensure_ascii=False)
+    assert "data:image" not in serialized_history and "iVBORw0KGgo" not in serialized_history, (
+        "base64 image bytes leaked into session history"
+    )
+    image_answer = next(
+        e["content"].strip()
+        for e in reversed(image_entries)
+        if e.get("role") == "assistant"
+        and not e.get("tool_calls")
+        and (e.get("content") or "").strip()
+    )
+    assert "IMAGE_SEEN" in image_answer.upper(), image_answer
+    _, image_surface = wait_surface(
+        "banana.home",
+        lambda s: any(
+            node.get("type") == "image"
+            and str(node.get("src", "")).startswith("data:image/png;base64,")
+            for node in walk_nodes(s["contribution"]["root"])
+        ),
+        desc="pasted image rendered in conversation message",
+    )
+    save_json("status-image-chat.json", image_chat)
+    save_json("history-image-chat.json", image_entries)
+    save_json("surface-image-chat.json", image_surface)
+    screenshot_non_black("magpie-image-chat.png")
+    clipboard.terminate()
+    clipboard.wait(timeout=5)
+    print("clipboard image: pasted, thumbnail rendered, removed, re-pasted, sent; history stores only key/mime/size")
+
     screenshot_stats = screenshot_non_black("magpie-home-chat.png")
 
     save_json("status-initial.json", initial)

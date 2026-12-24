@@ -15,12 +15,60 @@ pub enum Role {
     Tool,
 }
 
+/// One image attached to a chat message.
+///
+/// Only the storage metadata is serialized. Provider-bound bytes are resolved
+/// from `/common/storage` by the model plugin into `data`; base64 is never
+/// persisted in session messages or logs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ImagePart {
+    /// Storage key relative to the model plugin's `/agent/model` mount.
+    #[serde(default)]
+    pub key: String,
+    #[serde(default = "default_image_mime")]
+    pub mime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// In-memory image bytes resolved from storage; never serialized.
+    #[serde(skip)]
+    pub data: Option<Vec<u8>>,
+}
+
+fn default_image_mime() -> String {
+    "image/png".to_string()
+}
+
+impl ImagePart {
+    pub fn new(key: impl Into<String>, mime: impl Into<String>, data: Vec<u8>) -> Self {
+        Self {
+            key: key.into(),
+            mime: mime.into(),
+            width: None,
+            height: None,
+            data: Some(data),
+        }
+    }
+
+    pub fn data_uri(&self) -> Option<String> {
+        let data = self.data.as_ref()?;
+        Some(format!(
+            "data:{};base64,{}",
+            self.mime,
+            crate::wire::base64_encode(data)
+        ))
+    }
+}
+
 /// One provider-neutral chat message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: Role,
     #[serde(default)]
     pub content: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImagePart>,
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
@@ -52,6 +100,7 @@ impl ChatMessage {
         Self {
             role: Role::Assistant,
             content,
+            images: Vec::new(),
             name: None,
             tool_calls,
             tool_call_id: None,
@@ -69,6 +118,7 @@ impl ChatMessage {
         Self {
             role: Role::Tool,
             content: Some(content.into()),
+            images: Vec::new(),
             name,
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
@@ -82,6 +132,7 @@ impl ChatMessage {
         Self {
             role,
             content: Some(content.into()),
+            images: Vec::new(),
             name: None,
             tool_calls: Vec::new(),
             tool_call_id: None,

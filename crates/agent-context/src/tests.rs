@@ -128,6 +128,8 @@ fn append(
             tool_call_id: None,
             tool_calls: None,
             is_error: None,
+
+            images: None,
         })
         .unwrap()
 }
@@ -163,6 +165,8 @@ fn append_once(
             tool_call_id: None,
             tool_calls: None,
             is_error: None,
+
+            images: None,
         })
         .unwrap()
 }
@@ -300,6 +304,8 @@ fn append_once_deduplicates_across_reload_and_rejects_conflicts() {
         tool_call_id: None,
         tool_calls: None,
         is_error: None,
+
+        images: None,
     });
     assert!(matches!(
         conflict,
@@ -315,6 +321,8 @@ fn append_once_deduplicates_across_reload_and_rejects_conflicts() {
         tool_call_id: None,
         tool_calls: None,
         is_error: None,
+
+        images: None,
     });
     assert!(matches!(
         conflict_role,
@@ -607,6 +615,8 @@ fn imports_legacy_and_v2_snapshots_idempotently_and_rejects_conflicts() {
         tool_call_id: None,
         tool_calls: None,
         is_error: None,
+
+        images: None,
     });
     let snapshot = serde_json::to_vec(&source.snapshot()).unwrap();
     let target = PersistentContext::with_default_policy(MockStorage::default());
@@ -724,6 +734,8 @@ fn rejects_corrupt_and_unsupported_session_records() {
             tool_call_id: None,
             tool_calls: None,
             is_error: None,
+
+            images: None,
         }),
         Err(ContextError::CorruptState(_))
     ));
@@ -830,6 +842,8 @@ fn reports_storage_failures_without_partial_writes() {
             tool_call_id: None,
             tool_calls: None,
             is_error: None,
+
+            images: None,
         }),
         Err(ContextError::Storage(_))
     ));
@@ -886,6 +900,8 @@ fn validates_requests_and_policies() {
             tool_call_id: None,
             tool_calls: None,
             is_error: None,
+
+            images: None,
         }),
         Err(ContextError::InvalidRequest(_))
     ));
@@ -913,6 +929,8 @@ fn validates_requests_and_policies() {
             tool_call_id: None,
             tool_calls: None,
             is_error: None,
+
+            images: None,
         }),
         Err(ContextError::InvalidRequest(_))
     ));
@@ -930,6 +948,8 @@ fn snapshot_restore_round_trips_and_migrates_legacy_value() {
         tool_call_id: None,
         tool_calls: None,
         is_error: None,
+
+        images: None,
     });
     store.append(ContextAppendRequest {
         session_id: "s1".into(),
@@ -940,6 +960,8 @@ fn snapshot_restore_round_trips_and_migrates_legacy_value() {
         tool_call_id: None,
         tool_calls: None,
         is_error: None,
+
+        images: None,
     });
     store.append(ContextAppendRequest {
         session_id: "s2".into(),
@@ -950,6 +972,8 @@ fn snapshot_restore_round_trips_and_migrates_legacy_value() {
         tool_call_id: None,
         tool_calls: None,
         is_error: None,
+
+        images: None,
     });
     let snapshot = store.snapshot();
     assert_eq!(snapshot["format_version"], 2);
@@ -1006,6 +1030,8 @@ fn concurrent_appends_are_serialized_and_persisted() {
                         tool_call_id: None,
                         tool_calls: None,
                         is_error: None,
+
+                        images: None,
                     })
                     .unwrap();
                 assert!(response.sequence >= 1);
@@ -1044,6 +1070,8 @@ fn concurrent_append_once_is_idempotent() {
                     tool_call_id: None,
                     tool_calls: None,
                     is_error: None,
+
+                    images: None,
                 })
                 .unwrap()
         }));
@@ -1076,6 +1104,8 @@ fn small_sessions_keep_default_store_behavior() {
         tool_call_id: None,
         tool_calls: None,
         is_error: None,
+
+        images: None,
     });
     store.append(ContextAppendRequest {
         session_id: "s1".into(),
@@ -1086,6 +1116,8 @@ fn small_sessions_keep_default_store_behavior() {
         tool_call_id: None,
         tool_calls: None,
         is_error: None,
+
+        images: None,
     });
     let limited = store.history(ContextHistoryRequest {
         session_id: "s1".into(),
@@ -1124,6 +1156,8 @@ fn entry_metadata_round_trips_through_storage_and_compaction() {
                 arguments: json!({"target": "banana.button"}),
             }]),
             is_error: None,
+
+            images: None,
         })
         .unwrap();
     context
@@ -1137,6 +1171,8 @@ fn entry_metadata_round_trips_through_storage_and_compaction() {
             tool_call_id: Some("call_1".into()),
             tool_calls: None,
             is_error: Some(false),
+
+            images: None,
         })
         .unwrap();
 
@@ -1173,6 +1209,8 @@ fn entry_metadata_round_trips_through_storage_and_compaction() {
             tool_call_id: Some("call_kept".into()),
             tool_calls: None,
             is_error: Some(true),
+
+            images: None,
         })
         .unwrap();
     append(&reloaded, "s1", ContextRole::User, "later message 5");
@@ -1209,6 +1247,8 @@ fn context_store_preserves_metadata_across_snapshot_restore() {
             arguments: json!({"target": "banana.button"}),
         }]),
         is_error: None,
+
+        images: None,
     });
     let restored = ContextStore::restore(store.snapshot()).unwrap();
     let entries = restored

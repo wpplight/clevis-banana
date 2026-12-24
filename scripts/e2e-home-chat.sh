@@ -230,6 +230,7 @@ def grant_all():
         ("agent-banana", "/ui/agent-banana-state"),
         ("agent-banana", "/ui/bridge"),
         ("agent-banana", "/agent/model"),
+        ("agent-banana", "/common/storage"),
         ("agent-model", "/common/storage"),
         ("agent-model", "/ui/agent-banana-state"),
     ]:
@@ -895,7 +896,7 @@ try:
         and any(x.get("id") == "ws-demo-s1" for x in s.get("sessions", [])),
         desc="published status with normal active session and collapsed banana",
     )
-    assert sorted(initial_status.get("surfaces", [])) == sorted([SIDEBAR, CHAT])
+    assert sorted(initial_status.get("surfaces", [])) == sorted([SIDEBAR, CHAT, "banana.models"])
     save_json("status-initial.json", initial_status)
     save_json("surface-sidebar-initial.json", sidebar)
     save_json("surface-home-initial.json", chat_surface)

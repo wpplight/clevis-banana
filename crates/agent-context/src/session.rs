@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use agent_contracts::{
     AgentPreset, ContextAppendOnceRequest, ContextAppendRequest, ContextEntry,
-    ContextHistoryResponse, ContextRole, ContextToolCall,
+    ContextHistoryResponse, ContextImage, ContextRole, ContextToolCall,
 };
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +22,7 @@ pub(crate) struct EntryMetadata {
     pub tool_call_id: Option<String>,
     pub tool_calls: Option<Vec<ContextToolCall>>,
     pub is_error: Option<bool>,
+    pub images: Option<Vec<ContextImage>>,
 }
 
 impl EntryMetadata {
@@ -32,6 +33,7 @@ impl EntryMetadata {
             tool_call_id: request.tool_call_id.clone(),
             tool_calls: request.tool_calls.clone(),
             is_error: request.is_error,
+            images: request.images.clone(),
         }
     }
 
@@ -42,6 +44,7 @@ impl EntryMetadata {
             tool_call_id: request.tool_call_id.clone(),
             tool_calls: request.tool_calls.clone(),
             is_error: request.is_error,
+            images: request.images.clone(),
         }
     }
 }
@@ -164,6 +167,7 @@ impl SessionState {
             sequence,
             role,
             content,
+            images: metadata.images,
             preset: metadata.preset,
             name: metadata.name,
             tool_call_id: metadata.tool_call_id,
@@ -249,6 +253,8 @@ impl SessionState {
                 tool_call_id: None,
                 tool_calls: None,
                 is_error: None,
+
+                images: None,
             });
         }
         entries.extend(self.entries.iter().cloned());

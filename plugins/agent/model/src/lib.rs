@@ -91,6 +91,24 @@ fn merge_provider(old: Option<&Value>, new: &Value) -> Value {
                     merged.insert("api_key".into(), value.clone());
                 }
             }
+            "egress" => match value.as_object() {
+                Some(new_egress) => {
+                    let mut merged_egress = old
+                        .get("egress")
+                        .and_then(Value::as_object)
+                        .cloned()
+                        .unwrap_or_default();
+                    for (name, egress_value) in new_egress {
+                        merged_egress.insert(name.clone(), egress_value.clone());
+                    }
+                    merged.insert("egress".into(), Value::Object(merged_egress));
+                }
+                None => {
+                    if let Some(old_egress) = old.get("egress") {
+                        merged.insert("egress".into(), old_egress.clone());
+                    }
+                }
+            },
             "headers" => match value.as_object() {
                 Some(new_headers) => {
                     let old_headers = old.get("headers").and_then(Value::as_object);
@@ -266,6 +284,145 @@ impl ModelPlugin {
         Ok(self.config_get_response())
     }
 
+    /// Stores one clipboard image PNG under the model plugin's /common/storage
+    /// mount (key `images/<key>`) and returns the stored metadata.
+    fn image_store(&self, request: &[u8]) -> Result<Value, RpcError> {
+        #[derive(serde::Deserialize)]
+        struct ImageStoreInput {
+            key: String,
+            #[serde(default = "default_png_mime")]
+            mime: String,
+            data_base64: String,
+        }
+        fn default_png_mime() -> String {
+            "image/png".to_string()
+        }
+        let input: ImageStoreInput = decode(request)?;
+        let key = input.key.trim();
+        if key.is_empty()
+            || key.len() > 96
+            || !key
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+            || key.contains("..")
+        {
+            return Err(RpcError::new("BAD_REQUEST", "invalid image key"));
+        }
+        if input.mime != "image/png" {
+            return Err(RpcError::new(
+                "BAD_REQUEST",
+                "only image/png clipboard attachments are supported",
+            ));
+        }
+        let bytes = agent_model::base64_decode(&input.data_base64).map_err(|error| {
+            RpcError::new("BAD_REQUEST", format!("invalid image payload: {error}"))
+        })?;
+        const MAX_IMAGE_BYTES: usize = 96 * 1024;
+        if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+            return Err(RpcError::new(
+                "BAD_REQUEST",
+                format!("image must be 1..={MAX_IMAGE_BYTES} bytes"),
+            ));
+        }
+        if !bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+            return Err(RpcError::new("BAD_REQUEST", "image is not a PNG payload"));
+        }
+        let stored = self
+            .host
+            .storage_put(&format!("images/{key}"), &bytes)
+            .map_err(|error| {
+                RpcError::new(
+                    "STORAGE_UNAVAILABLE",
+                    format!("image storage unavailable: {}", error.message),
+                )
+            })?;
+        if !stored {
+            return Err(RpcError::new(
+                "STORAGE_UNAVAILABLE",
+                "image storage rejected the attachment",
+            ));
+        }
+        Ok(json!({"ok": true, "key": key, "mime": input.mime, "bytes": bytes.len()}))
+    }
+
+    /// Real provider connectivity probe used by the Models settings page.
+    fn test_provider(&self, request: &[u8]) -> Result<Value, RpcError> {
+        #[derive(serde::Deserialize, Default)]
+        struct TestInput {
+            #[serde(default)]
+            provider: Option<String>,
+            #[serde(default)]
+            model: Option<String>,
+        }
+        let input: TestInput = if request.is_empty() {
+            TestInput::default()
+        } else {
+            decode(request)?
+        };
+        let started = std::time::Instant::now();
+        let chat = ChatRequest {
+            provider: input.provider.clone(),
+            model: input.model.clone(),
+            messages: vec![agent_model::ChatMessage::user(
+                "Reply with the single word: pong",
+            )],
+            max_tokens: Some(8),
+            ..ChatRequest::default()
+        };
+        match self.service.test_connection(chat) {
+            Ok(response) => Ok(json!({
+                "ok": true,
+                "latency_ms": started.elapsed().as_millis() as u64,
+                "model": response.model,
+                "preview": response.content.chars().take(120).collect::<String>(),
+            })),
+            Err(error) => Ok(json!({
+                "ok": false,
+                "latency_ms": started.elapsed().as_millis() as u64,
+                "error": format!("{}: {}", error.code.as_str(), error.message),
+            })),
+        }
+    }
+
+    /// Resolves image bytes for every ChatMessage image part from the model
+    /// plugin's /common/storage mount before provider request building.
+    fn hydrate_images(&self, request: &mut ChatRequest) -> Result<(), RpcError> {
+        for message in &mut request.messages {
+            for image in &mut message.images {
+                if image.data.is_some() {
+                    continue;
+                }
+                let key = format!("images/{}", image.key);
+                let bytes = self
+                    .host
+                    .storage_get(&key)
+                    .map_err(|error| {
+                        RpcError::new(
+                            "STORAGE_UNAVAILABLE",
+                            format!("image storage unavailable: {}", error.message),
+                        )
+                    })?
+                    .ok_or_else(|| {
+                        RpcError::new(
+                            "MODEL_ERROR",
+                            format!(
+                                "INVALID_REQUEST: image {} was not found in /common/storage",
+                                image.key
+                            ),
+                        )
+                    })?;
+                if bytes.is_empty() {
+                    return Err(RpcError::new(
+                        "MODEL_ERROR",
+                        format!("INVALID_REQUEST: image {} is empty", image.key),
+                    ));
+                }
+                image.data = Some(bytes);
+            }
+        }
+        Ok(())
+    }
+
     fn stream_state_response(&self, request: &[u8]) -> Result<Value, RpcError> {
         #[derive(serde::Deserialize)]
         struct StreamStateInput {
@@ -358,7 +515,8 @@ impl Plugin for ModelPlugin {
                 encode(&response)
             }
             method if method == rpc::provides::agent_model::RUN => {
-                let input: ChatRequest = decode(&request.payload)?;
+                let mut input: ChatRequest = decode(&request.payload)?;
+                self.hydrate_images(&mut input)?;
                 let response: ChatResponse = self.service.run(input).map_err(model_error)?;
                 encode(&response)
             }
@@ -383,6 +541,14 @@ impl Plugin for ModelPlugin {
                 let response = self.stream_state_response(&request.payload)?;
                 encode(&response)
             }
+            method if method == rpc::provides::agent_model::IMAGE_STORE => {
+                let response = self.image_store(&request.payload)?;
+                encode(&response)
+            }
+            method if method == rpc::provides::agent_model::TEST => {
+                let response = self.test_provider(&request.payload)?;
+                encode(&response)
+            }
             _ => Err(RpcError::new("NOT_FOUND", "unknown agent-model method")),
         }
     }
@@ -399,7 +565,8 @@ impl Plugin for ModelPlugin {
                 Ok(chunks.into_iter().map(String::into_bytes).collect())
             }
             method if method == rpc::provides::agent_model::STREAM_CHAT => {
-                let input: ChatRequest = decode(&request.payload)?;
+                let mut input: ChatRequest = decode(&request.payload)?;
+                self.hydrate_images(&mut input)?;
                 self.service.stream_chat(input).map_err(model_error)
             }
             _ => Err(RpcError::new("NOT_FOUND", "unknown agent-model stream")),

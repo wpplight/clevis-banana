@@ -61,4 +61,6 @@ provide /agent/model 1 {
   rpc config_get(bytes) -> bytes
   rpc config_set(bytes) -> bytes
   rpc stream_state(bytes) -> bytes
+  rpc image_store(bytes) -> bytes
+  rpc test(bytes) -> bytes
 }

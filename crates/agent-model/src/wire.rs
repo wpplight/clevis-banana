@@ -4,7 +4,59 @@ use serde_json::Value;
 
 use crate::config::ProviderConfig;
 use crate::error::{truncate_text, ProviderError, ProviderErrorCode};
-use crate::types::{ChatMessage, ChatRequest, ResponseFormat, Role, ToolCall};
+use crate::types::{ChatMessage, ChatRequest, ImagePart, ResponseFormat, Role, ToolCall};
+
+/// Rejects image input when the configured model is explicitly known not to
+/// support vision (or uses the deterministic mock provider).
+pub(crate) fn ensure_vision_supported(
+    config: &ProviderConfig,
+    model: &str,
+    messages: &[ChatMessage],
+) -> Result<(), ProviderError> {
+    let has_images = messages.iter().any(|message| !message.images.is_empty());
+    if !has_images {
+        return Ok(());
+    }
+    if config.kind == crate::config::ProviderKind::Mock {
+        return Err(ProviderError::invalid_request(
+            "mock provider does not support image input; configure a vision-capable provider/model",
+        ));
+    }
+    if let Some(false) = config
+        .model_capabilities
+        .get(model)
+        .and_then(|caps| caps.vision)
+    {
+        return Err(ProviderError::invalid_request(format!(
+            "model {model} does not support image input (vision capability is disabled)"
+        )));
+    }
+    Ok(())
+}
+
+/// Resolves a provider-bound base64 data URI from an image part whose bytes
+/// were hydrated from `/common/storage`.
+pub(crate) fn image_data_uri(part: &ImagePart) -> Result<String, ProviderError> {
+    part.data_uri().ok_or_else(|| {
+        ProviderError::invalid_request(format!(
+            "image {} bytes were not resolved from /common/storage",
+            part.key
+        ))
+    })
+}
+
+/// Resolves raw base64 image bytes from an image part.
+pub(crate) fn image_base64(part: &ImagePart) -> Result<String, ProviderError> {
+    part.data
+        .as_ref()
+        .map(|data| base64_encode(data))
+        .ok_or_else(|| {
+            ProviderError::invalid_request(format!(
+                "image {} bytes were not resolved from /common/storage",
+                part.key
+            ))
+        })
+}
 
 pub(crate) fn resolve_model(
     config: &ProviderConfig,
@@ -211,4 +263,76 @@ pub(crate) fn error_from_value(provider: &str, value: &Value) -> ProviderError {
         code
     };
     ProviderError::new(code, message).with_provider(provider)
+}
+
+/// Standard base64 encoding with padding (used only at provider boundaries).
+pub fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 63) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Decodes standard base64, ignoring ASCII whitespace.
+pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+    fn value(byte: u8) -> Option<u8> {
+        match byte {
+            b'A'..=b'Z' => Some(byte - b'A'),
+            b'a'..=b'z' => Some(byte - b'a' + 26),
+            b'0'..=b'9' => Some(byte - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect();
+    if cleaned.len() % 4 != 0 {
+        return Err("invalid base64 length".into());
+    }
+    let mut out = Vec::with_capacity(cleaned.len() / 4 * 3);
+    for chunk in cleaned.chunks(4) {
+        let pad = chunk.iter().filter(|byte| **byte == b'=').count();
+        if pad > 2 || (pad > 0 && !chunk[4 - pad..].iter().all(|byte| *byte == b'=')) {
+            return Err("invalid base64 padding".into());
+        }
+        let mut triple = 0u32;
+        for (index, byte) in chunk.iter().enumerate() {
+            let value = if *byte == b'=' {
+                0
+            } else {
+                value(*byte).ok_or_else(|| "invalid base64 character".to_string())? as u32
+            };
+            triple = (triple << 6) | value;
+            if index == 3 {
+                out.push(((triple >> 16) & 0xff) as u8);
+                if pad < 2 {
+                    out.push(((triple >> 8) & 0xff) as u8);
+                }
+                if pad < 1 {
+                    out.push((triple & 0xff) as u8);
+                }
+            }
+        }
+    }
+    Ok(out)
 }

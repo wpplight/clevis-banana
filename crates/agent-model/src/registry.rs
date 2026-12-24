@@ -263,6 +263,7 @@ impl ProviderRegistry {
                     "connect_timeout_ms": config.connect_timeout_ms,
                     "retry": config.retry,
                     "allow_mock_test": config.allow_mock_test,
+                    "redaction_enabled": config.egress.enabled,
                 }),
             );
         }

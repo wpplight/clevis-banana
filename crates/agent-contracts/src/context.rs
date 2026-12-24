@@ -19,12 +19,32 @@ pub struct ContextToolCall {
     pub arguments: serde_json::Value,
 }
 
+/// Storage reference for an image attached to a context entry. The bytes live
+/// in `/common/storage`; base64 never appears in persisted session messages.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ContextImage {
+    /// Storage key relative to the model plugin's `/agent/model` mount.
+    pub key: String,
+    #[serde(default = "default_image_mime")]
+    pub mime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+fn default_image_mime() -> String {
+    "image/png".to_string()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ContextEntry {
     pub session_id: String,
     pub sequence: u64,
     pub role: ContextRole,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<ContextImage>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<AgentPreset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,6 +63,8 @@ pub struct ContextAppendRequest {
     pub session_id: String,
     pub role: ContextRole,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<ContextImage>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<AgentPreset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,6 +90,8 @@ pub struct ContextAppendOnceRequest {
     pub request_id: String,
     pub role: ContextRole,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<ContextImage>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<AgentPreset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -35,6 +35,9 @@ pub struct RunRequest {
     /// Optional reasoning/thinking effort selected for this run's model requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    /// Optional storage-backed images attached to this run's user message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<crate::ContextImage>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -40,9 +40,9 @@ agent-workspace = { path = "crates/agent-workspace" }
 # image/svg/overlay/scroll/media nodes, chrome plain, draggable overlays, text_input
 # autofocus/escape_action, type_text input, Panel style extensions and the General
 # appearance category.
-clevis-plugin-sdk = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "217f08dd2b544bd6da0f7db96fe8f9989a3a1406" }
-clevis-rpc = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "217f08dd2b544bd6da0f7db96fe8f9989a3a1406" }
-clevis-ui = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "217f08dd2b544bd6da0f7db96fe8f9989a3a1406" }
+clevis-plugin-sdk = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "2e84a88b122f988c86fbe3b39ab1f23d7beee245" }
+clevis-rpc = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "2e84a88b122f988c86fbe3b39ab1f23d7beee245" }
+clevis-ui = { git = "https://github.com/Nexus-Aethra/clevis.git", rev = "2e84a88b122f988c86fbe3b39ab1f23d7beee245" }
 
 [profile.release]
 lto = "fat"
