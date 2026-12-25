@@ -120,4 +120,8 @@ pub struct RuntimeStatus {
     pub max_steps: u32,
     #[serde(default)]
     pub timeout_ms: u64,
+    /// Banana-preset tools currently withheld because a capability dependency
+    /// (for example /common/clevis-gateway) is unavailable.
+    #[serde(default)]
+    pub unavailable_tools: Vec<crate::UnavailableTool>,
 }

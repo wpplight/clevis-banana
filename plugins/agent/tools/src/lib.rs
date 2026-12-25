@@ -168,7 +168,7 @@ fn map_gateway_rpc_error(error: RpcError) -> GatewayError {
                 || lower.contains("no route")
             {
                 GatewayError::gateway_unavailable(format!(
-                    "Clevis gateway {} is not available: {message}",
+                    "missing dependency {}: Clevis gateway is not available: {message}",
                     rpc::imports::common_clevis_gateway::PATH
                 ))
             } else {
@@ -176,7 +176,7 @@ fn map_gateway_rpc_error(error: RpcError) -> GatewayError {
             }
         }
         "UNAVAILABLE" | "NOT_SUPPORTED" => GatewayError::gateway_unavailable(format!(
-            "Clevis gateway {} is unavailable: {message}",
+            "missing dependency {}: Clevis gateway is unavailable: {message}",
             rpc::imports::common_clevis_gateway::PATH
         )),
         "TIMEOUT" | "DEADLINE_EXCEEDED" => GatewayError::timeout(message),
@@ -214,6 +214,35 @@ impl HostClevisGateway {
 }
 
 impl ClevisGateway for HostClevisGateway {
+    fn availability(&self) -> Result<(), GatewayError> {
+        // Probe the declared optional import with a read-only unknown method:
+        // when the gateway plugin is active it rejects the unknown method
+        // without auditing side effects; when the service is missing routing
+        // fails with NOT_FOUND/service-not-found. This is the authoritative
+        // real-service availability check for the optional dependency.
+        let path = rpc::imports::common_clevis_gateway::PATH;
+        match self.host.invoke(path, "__availability_probe__", Vec::new()) {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                let message = error.message;
+                if error.code.eq_ignore_ascii_case("NOT_FOUND")
+                    && message.contains("unknown gateway method")
+                {
+                    Ok(())
+                } else if error.code.eq_ignore_ascii_case("PERMISSION_DENIED") {
+                    Err(GatewayError::permission_denied(format!(
+                        "missing dependency {path}: gateway probe denied: {message}"
+                    )))
+                } else {
+                    Err(GatewayError::gateway_unavailable(format!(
+                        "missing dependency {path}: no active provider provides {path}; load plugins/common/clevis-gateway and grant agent-tools access ({})",
+                        message
+                    )))
+                }
+            }
+        }
+    }
+
     fn discover(
         &self,
         request: &ClevisDiscoverRequest,
@@ -353,14 +382,13 @@ mod tests {
 
     #[test]
     fn gateway_errors_map_to_typed_codes() {
-        assert_eq!(
-            map_gateway_rpc_error(RpcError::new(
-                "NOT_FOUND",
-                "not found: /common/clevis-gateway"
-            ))
-            .code,
-            "GATEWAY_UNAVAILABLE"
-        );
+        let missing = map_gateway_rpc_error(RpcError::new(
+            "NOT_FOUND",
+            "not found: /common/clevis-gateway",
+        ));
+        assert_eq!(missing.code, "GATEWAY_UNAVAILABLE");
+        assert!(missing.message.contains("missing dependency"));
+        assert!(missing.message.contains("/common/clevis-gateway"));
         assert_eq!(
             map_gateway_rpc_error(RpcError::new(
                 "PERMISSION_DENIED",

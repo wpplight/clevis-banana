@@ -8,9 +8,10 @@ build cargo
 artifact libclevis_agent_banana.so
 
 import /agent/runtime 1 {
-  description Runtime agent loop service used by Banana chat submission, confirmation resume and cancellation
+  description Runtime agent loop service used by Banana chat submission, confirmation resume, cancellation and tool dependency status
   rpc run(bytes) -> bytes
   rpc cancel(bytes) -> bytes
+  rpc status(bytes) -> bytes
 }
 
 import /agent/model 1 {

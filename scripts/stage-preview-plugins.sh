@@ -1,21 +1,41 @@
 #!/usr/bin/env bash
 # Stage the complete Clevis + Banana plugin set into a plugin directory.
 #
-# Usage: scripts/stage-preview-plugins.sh <plugin_dir>
+# Usage: scripts/stage-preview-plugins.sh <plugin_dir> [--without-gateway] [--with-pending-demo]
 # Requires CLEVIS_ROOT to point at a Clevis checkout with release binaries.
 #
 # This is the canonical assembly source for local preview/restart runs: it
 # includes every /common plugin (storage, registry and the trusted
 # clevis-gateway provider) so banana-preset clevis.discover/describe/invoke
-# do not fail with GATEWAY_UNAVAILABLE after a reassembly or restart.
+# are exposed after a reassembly or restart.
+#
+# --without-gateway omits /common/clevis-gateway to reproduce the missing
+# optional dependency scenario in an isolated run directory (never for the
+# normal preview assembly).
+# --with-pending-demo adds a demo plugin with a missing required import so the
+# dependency graph can show a pending/blocked plugin (used by the isolated
+# missing-dependency e2e verification).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PLUGIN_DIR="${1:-}"
 if [ -z "$PLUGIN_DIR" ]; then
-  echo "usage: $0 <plugin_dir>" >&2
+  echo "usage: $0 <plugin_dir> [--without-gateway] [--with-pending-demo]" >&2
   exit 1
 fi
+shift
+INCLUDE_GATEWAY=1
+WITH_PENDING_DEMO=0
+for option in "$@"; do
+  case "$option" in
+    --without-gateway) INCLUDE_GATEWAY=0 ;;
+    --with-pending-demo) WITH_PENDING_DEMO=1 ;;
+    *)
+      echo "unknown option: $option" >&2
+      exit 1
+      ;;
+  esac
+done
 if [ -z "${CLEVIS_ROOT:-}" ]; then
   echo "CLEVIS_ROOT is not set; point it at a Clevis checkout with release binaries" >&2
   exit 1
@@ -57,11 +77,45 @@ stage_clevis "sys/cli-control" "libclevis_cli_control.so"
 # and clevis-gateway is the trusted controlled gateway for clevis.* tools.
 stage_clevis "common/storage" "libclevis_common_storage.so"
 stage_clevis "common/registry" "libclevis_common_registry.so"
-stage_clevis "common/clevis-gateway" "libclevis_common_gateway.so"
+if [ "$INCLUDE_GATEWAY" = 1 ]; then
+  stage_clevis "common/clevis-gateway" "libclevis_common_gateway.so"
+else
+  rm -rf "$PLUGIN_DIR/common/clevis-gateway"
+fi
 
 # Agent plugins (banana state machine is a separate plugin)
 for name in context model ui tools runtime banana workspace banana-state; do
   stage_banana "$name"
 done
 
-echo "staged preview plugins into $PLUGIN_DIR (including /common/registry and /common/clevis-gateway)"
+if [ "$WITH_PENDING_DEMO" = 1 ]; then
+  mkdir -p "$PLUGIN_DIR/demo/pending-demo"
+  cat > "$PLUGIN_DIR/demo/pending-demo/plugin.clevis" <<'EOF'
+plugin pending-demo 0.1.0
+description Demo plugin blocked by a missing required dependency used to verify pending status in the dependency graph
+mount /demo/pending-demo
+state 1
+concurrency 1
+backend native
+build cargo
+artifact libpending_demo.so
+
+import /missing/required 1 {
+  description Missing required dependency used for dependency graph verification
+  rpc ping(bytes) -> bytes
+}
+
+provide /demo/pending-demo 1 {
+  description Pending dependency demo interface
+  rpc ping(bytes) -> bytes
+}
+EOF
+  ln -sf "$CLEVIS_ROOT/target/release/libclevis_common_storage.so"     "$PLUGIN_DIR/demo/pending-demo/libpending_demo.so"
+fi
+
+if [ "$INCLUDE_GATEWAY" = 1 ]; then
+  gateway_status="including /common/clevis-gateway"
+else
+  gateway_status="WITHOUT /common/clevis-gateway (missing-dependency scenario)"
+fi
+echo "staged preview plugins into $PLUGIN_DIR (including /common/registry; $gateway_status)"

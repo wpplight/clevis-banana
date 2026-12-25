@@ -94,10 +94,25 @@ impl From<&ToolListRequest> for ToolScope {
     }
 }
 
+/// A preset-visible tool that is currently withheld because one of its
+/// capability dependencies is unavailable (for example a missing optional
+/// `/common/clevis-gateway` import). The UI surfaces it as a dependency
+/// warning instead of advertising the tool as usable.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UnavailableTool {
+    pub name: String,
+    pub code: String,
+    pub reason: String,
+    #[serde(default)]
+    pub dependency: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ToolListResponse {
     pub tools: Vec<ToolSchema>,
     pub elements: Vec<UiElement>,
+    #[serde(default)]
+    pub unavailable: Vec<UnavailableTool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -7,10 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use agent_contracts::{
-    AgentEvent, CancelRequest, CancelResponse, ContextAppendRequest, ContextAppendResponse,
-    ContextHistoryRequest, ContextHistoryResponse, RunRequest, RunResponse, RunStatus,
-    RuntimeFailure, RuntimeStatus, ToolExecuteRequest, ToolListRequest, ToolListResponse,
-    ToolResult, DEFAULT_RUNTIME_MAX_STEPS, DEFAULT_RUNTIME_TIMEOUT_MS,
+    AgentEvent, AgentPreset, CancelRequest, CancelResponse, ContextAppendRequest,
+    ContextAppendResponse, ContextHistoryRequest, ContextHistoryResponse, RunRequest, RunResponse,
+    RunStatus, RuntimeFailure, RuntimeStatus, ToolExecuteRequest, ToolListRequest,
+    ToolListResponse, ToolResult, DEFAULT_RUNTIME_MAX_STEPS, DEFAULT_RUNTIME_TIMEOUT_MS,
 };
 use agent_model::{ChatRequest, ChatResponse};
 use agent_runtime::{
@@ -316,6 +316,14 @@ impl Plugin for RuntimePlugin {
                 encode(&response)
             }
             method if method == rpc::provides::agent_runtime::STATUS => {
+                let mut tools_port = RpcToolsPort { host: &self.host };
+                let unavailable_tools = tools_port
+                    .list(ToolListRequest {
+                        session_id: Some("banana-singleton".into()),
+                        preset: AgentPreset::Banana,
+                    })
+                    .map(|response| response.unavailable)
+                    .unwrap_or_default();
                 let status = RuntimeStatus {
                     plugin: "agent-runtime".into(),
                     mode: "agent_loop".into(),
@@ -326,6 +334,7 @@ impl Plugin for RuntimePlugin {
                         .or_else(|| self.last_goal.clone()),
                     max_steps: self.config.max_steps,
                     timeout_ms: self.config.timeout_ms,
+                    unavailable_tools,
                 };
                 encode(&status)
             }

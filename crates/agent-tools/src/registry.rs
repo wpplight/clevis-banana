@@ -7,6 +7,7 @@ use agent_contracts::{
     ActionKind, AgentAction, AgentPreset, ClevisDescribeRequest, ClevisDiscoverRequest,
     ClevisInvokeRequest, Rect, ToolAuditEvent, ToolAuditOutcome, ToolAuditQuery, ToolAuditResponse,
     ToolCall, ToolListResponse, ToolRegistration, ToolResult, ToolSchema, ToolScope, UiElement,
+    UnavailableTool,
 };
 use agent_ui::{AdapterError, AdapterErrorKind, MemoryUiAdapter, UiAutomationAdapter};
 use serde_json::{json, Value};
@@ -342,10 +343,33 @@ impl ToolRegistry {
     }
 
     pub fn list_scoped(&self, scope: &ToolScope) -> Result<ToolListResponse, ToolError> {
+        let mut tools = self.visible_schemas(scope.preset);
+        let mut unavailable = Vec::new();
+        if scope.preset == AgentPreset::Banana {
+            if let Err(error) = self.gateway.availability() {
+                for schema in tools
+                    .iter()
+                    .filter(|schema| GATEWAY_TOOL_NAMES.contains(&schema.name.as_str()))
+                {
+                    unavailable.push(UnavailableTool {
+                        name: schema.name.clone(),
+                        code: error.code.clone(),
+                        reason: error.message.clone(),
+                        dependency: Some("/common/clevis-gateway".into()),
+                    });
+                }
+                tools.retain(|schema| !GATEWAY_TOOL_NAMES.contains(&schema.name.as_str()));
+            }
+        }
         Ok(ToolListResponse {
-            tools: self.visible_schemas(scope.preset),
+            tools,
             elements: self.adapter.list()?,
+            unavailable,
         })
+    }
+
+    fn ensure_gateway_available(&self) -> Result<(), ToolError> {
+        self.gateway.availability().map_err(ToolError::Gateway)
     }
 
     pub fn execute(&self, call: ToolCall) -> Result<ToolResult, ToolError> {
@@ -701,6 +725,7 @@ impl ToolRegistry {
         let request = ClevisDiscoverRequest {
             query: query.clone(),
         };
+        self.ensure_gateway_available()?;
         let response = self.gateway.discover(&request)?;
         check_control(options.cancel.as_ref(), deadline)?;
         let count = response.services.len();
@@ -734,6 +759,7 @@ impl ToolRegistry {
     ) -> Result<(ToolResult, String), ToolError> {
         let request: ClevisDescribeRequest = serde_json::from_value(arguments.clone())
             .map_err(|error| ToolError::InvalidArguments(error.to_string()))?;
+        self.ensure_gateway_available()?;
         let response = self.gateway.describe(&request)?;
         check_control(options.cancel.as_ref(), deadline)?;
         let summary = match &request.method {
@@ -771,6 +797,7 @@ impl ToolRegistry {
             return Err(ToolError::ConfirmationRequired);
         }
         check_control(options.cancel.as_ref(), deadline)?;
+        self.ensure_gateway_available()?;
         let response = self.gateway.invoke(&request)?;
         check_control(options.cancel.as_ref(), deadline)?;
         let summary = format!("invoke {}::{}", request.service, request.method);
@@ -1022,9 +1049,17 @@ mod tests {
         invoke_calls: Mutex<Vec<ClevisInvokeRequest>>,
         invoke_error: Mutex<Option<GatewayError>>,
         discover_error: Mutex<Option<GatewayError>>,
+        availability_error: Mutex<Option<GatewayError>>,
     }
 
     impl ClevisGateway for TestGateway {
+        fn availability(&self) -> Result<(), GatewayError> {
+            if let Some(error) = self.availability_error.lock().unwrap().clone() {
+                return Err(error);
+            }
+            Ok(())
+        }
+
         fn discover(
             &self,
             request: &ClevisDiscoverRequest,
@@ -1511,20 +1546,43 @@ mod tests {
     #[test]
     fn preset_scope_hides_gateway_tools_from_normal_sessions() {
         let registry = ToolRegistry::default();
-        let normal: Vec<_> = registry
-            .list()
-            .unwrap()
+        let normal_response = registry.list().unwrap();
+        let normal: Vec<_> = normal_response
             .tools
-            .into_iter()
-            .map(|tool| tool.name)
+            .iter()
+            .map(|tool| tool.name.clone())
             .collect();
         assert_eq!(
             normal,
             vec!["click", "drag", "list", "screenshot", "scroll", "type"]
         );
         assert!(normal.iter().all(|name| !name.starts_with("clevis.")));
+        assert!(normal_response.unavailable.is_empty());
 
-        let banana = registry
+        // Without a reachable gateway the banana preset only exposes UI tools
+        // and reports the gateway tools as explicitly unavailable.
+        let banana_unavailable = registry.list_scoped(&banana_scope()).unwrap();
+        let banana_names: Vec<_> = banana_unavailable
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        assert_eq!(
+            banana_names,
+            vec!["click", "drag", "list", "screenshot", "scroll", "type"]
+        );
+        assert_eq!(banana_unavailable.unavailable.len(), 3);
+        assert!(banana_unavailable.unavailable.iter().all(|tool| {
+            tool.code == "GATEWAY_UNAVAILABLE"
+                && tool.reason.contains("missing dependency")
+                && tool.dependency.as_deref() == Some("/common/clevis-gateway")
+        }));
+
+        let with_gateway = ToolRegistry::with_gateway(
+            Box::new(TestAdapter::demo()),
+            Box::new(TestGateway::default()),
+        );
+        let banana = with_gateway
             .list_scoped(&banana_scope())
             .unwrap()
             .tools
@@ -1720,6 +1778,119 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code(), "GATEWAY_UNAVAILABLE");
         assert!(error.to_string().contains("ClevisGateway"));
+        assert!(error
+            .to_string()
+            .contains("missing dependency /common/clevis-gateway"));
+    }
+
+    #[test]
+    fn missing_gateway_withholds_banana_tools_and_recovers_when_available() {
+        let gateway = Arc::new(TestGateway::default());
+        struct SharedGateway(Arc<TestGateway>);
+        impl ClevisGateway for SharedGateway {
+            fn availability(&self) -> Result<(), GatewayError> {
+                self.0.availability()
+            }
+            fn discover(
+                &self,
+                request: &ClevisDiscoverRequest,
+            ) -> Result<ClevisDiscoverResponse, GatewayError> {
+                self.0.discover(request)
+            }
+            fn describe(
+                &self,
+                request: &ClevisDescribeRequest,
+            ) -> Result<ClevisDescribeResponse, GatewayError> {
+                self.0.describe(request)
+            }
+            fn invoke(
+                &self,
+                request: &ClevisInvokeRequest,
+            ) -> Result<ClevisInvokeResponse, GatewayError> {
+                self.0.invoke(request)
+            }
+        }
+        let registry = ToolRegistry::with_gateway(
+            Box::new(TestAdapter::demo()),
+            Box::new(SharedGateway(gateway.clone())),
+        );
+        *gateway.availability_error.lock().unwrap() = Some(GatewayError::gateway_unavailable(
+            "missing dependency /common/clevis-gateway: service is not active",
+        ));
+
+        let missing = registry.list_scoped(&banana_scope()).unwrap();
+        assert_eq!(missing.tools.len(), 6);
+        assert!(missing
+            .tools
+            .iter()
+            .all(|tool| !GATEWAY_TOOL_NAMES.contains(&tool.name.as_str())));
+        assert_eq!(missing.unavailable.len(), 3);
+        let dependencies: Vec<_> = missing
+            .unavailable
+            .iter()
+            .map(|tool| tool.dependency.as_deref())
+            .collect();
+        assert!(dependencies
+            .iter()
+            .all(|dep| *dep == Some("/common/clevis-gateway")));
+        assert!(missing
+            .unavailable
+            .iter()
+            .all(|tool| tool.reason.contains("missing dependency")));
+
+        // The normal preset is unaffected by the missing gateway.
+        let normal = registry.list_scoped(&ToolScope::default()).unwrap();
+        assert_eq!(normal.tools.len(), 6);
+        assert!(normal.unavailable.is_empty());
+
+        // Ordinary UI tools keep working while the gateway is missing.
+        let ui = registry
+            .execute_with(
+                ToolCall {
+                    name: "list".into(),
+                    arguments: json!({}),
+                    confirmed: false,
+                },
+                options(banana_scope()),
+            )
+            .unwrap();
+        assert_eq!(ui.output["count"], 4);
+
+        // Direct calls fail with a typed missing-dependency error.
+        let error = registry
+            .execute_with(
+                ToolCall {
+                    name: "clevis.discover".into(),
+                    arguments: json!({}),
+                    confirmed: false,
+                },
+                options(banana_scope()),
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), "GATEWAY_UNAVAILABLE");
+        assert!(error.to_string().contains("missing dependency"));
+        assert!(error.to_string().contains("/common/clevis-gateway"));
+        let audit = registry.all_audit_events();
+        let failed = audit.last().unwrap();
+        assert_eq!(failed.tool, "clevis.discover");
+        assert_eq!(failed.error_code.as_deref(), Some("GATEWAY_UNAVAILABLE"));
+
+        // Once the gateway is reachable the tools come back without restarting.
+        *gateway.availability_error.lock().unwrap() = None;
+        let recovered = registry.list_scoped(&banana_scope()).unwrap();
+        assert_eq!(recovered.tools.len(), 9);
+        assert!(recovered.unavailable.is_empty());
+        let discovered = registry
+            .execute_with(
+                ToolCall {
+                    name: "clevis.discover".into(),
+                    arguments: json!({}),
+                    confirmed: false,
+                },
+                options(banana_scope()),
+            )
+            .unwrap();
+        assert_eq!(discovered.output["count"], 1);
     }
 
     #[test]

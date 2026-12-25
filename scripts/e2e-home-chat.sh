@@ -54,7 +54,7 @@ rm -rf "$RUN_DIR" "$OUT_DIR"
 mkdir -p "$OUT_DIR" "$RUN_DIR/plugins/ui/ui-bridge" \
          "$RUN_DIR/plugins/ui/render/r-gpui" "$RUN_DIR/plugins/sys/nexusdb" \
          "$RUN_DIR/plugins/sys/cli-control" "$RUN_DIR/plugins/common/storage" \
-         "$RUN_DIR/plugins/agent" "$RUN_DIR/data"
+         "$RUN_DIR/plugins/common/clevis-gateway" "$RUN_DIR/plugins/agent" "$RUN_DIR/data"
 
 cp "$CLEVIS_ROOT/plugins/ui/ui-bridge/plugin.clevis" "$RUN_DIR/plugins/ui/ui-bridge/"
 ln -sf "$CLEVIS_ROOT/target/release/libclevis_ui_bridge.so" "$RUN_DIR/plugins/ui/ui-bridge/"
@@ -66,6 +66,8 @@ cp "$CLEVIS_ROOT/plugins/sys/cli-control/plugin.clevis" "$RUN_DIR/plugins/sys/cl
 ln -sf "$CLEVIS_ROOT/target/release/libclevis_cli_control.so" "$RUN_DIR/plugins/sys/cli-control/"
 cp "$CLEVIS_ROOT/plugins/common/storage/plugin.clevis" "$RUN_DIR/plugins/common/storage/"
 ln -sf "$CLEVIS_ROOT/target/release/libclevis_common_storage.so" "$RUN_DIR/plugins/common/storage/"
+cp "$CLEVIS_ROOT/plugins/common/clevis-gateway/plugin.clevis" "$RUN_DIR/plugins/common/clevis-gateway/"
+ln -sf "$CLEVIS_ROOT/target/release/libclevis_common_gateway.so" "$RUN_DIR/plugins/common/clevis-gateway/"
 
 for name in context model ui tools runtime banana workspace; do
   mkdir -p "$RUN_DIR/plugins/agent/$name"

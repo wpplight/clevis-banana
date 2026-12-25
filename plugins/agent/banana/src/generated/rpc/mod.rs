@@ -2,7 +2,7 @@
 #![allow(dead_code, unused_variables, clippy::all)]
 
 pub const STATE_SCHEMA: u32 = 1;
-pub const INTERFACE_HASH: u64 = 0x7d6f7d74251caa50;
+pub const INTERFACE_HASH: u64 = 0x42af1df13e68a1db;
 pub const PLUGIN_ID: &str = "agent-banana";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const PLUGIN_DESCRIPTION: &str = "Banana super-agent coordinator owning the full-bleed two-column home UI, workspace/session sidebar, direct chat and runtime coordination";
@@ -59,11 +59,13 @@ pub mod imports {
         pub const PATH: &str = "/agent/runtime";
         pub const VERSION: u32 = 1;
         pub const OPTIONAL: bool = false;
-        pub const DESCRIPTION: &str = "Runtime agent loop service used by Banana chat submission, confirmation resume and cancellation";
+        pub const DESCRIPTION: &str = "Runtime agent loop service used by Banana chat submission, confirmation resume, cancellation and tool dependency status";
         pub const RUN: &str = "run";
         pub const RUN_KIND: &str = "rpc";
         pub const CANCEL: &str = "cancel";
         pub const CANCEL_KIND: &str = "rpc";
+        pub const STATUS: &str = "status";
+        pub const STATUS_KIND: &str = "rpc";
         pub struct Client<'a> { host: &'a clevis_plugin_sdk::HostContext }
         impl<'a> Client<'a> {
             pub fn new(host: &'a clevis_plugin_sdk::HostContext) -> Self { Self { host } }
@@ -75,6 +77,11 @@ pub mod imports {
             pub fn cancel(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
                 let payload = payload;
                 let reply = self.host.invoke(PATH, CANCEL, payload)?;
+                Ok(reply)
+            }
+            pub fn status(&self, payload: Vec<u8>) -> Result<Vec<u8>, clevis_rpc::RpcError> {
+                let payload = payload;
+                let reply = self.host.invoke(PATH, STATUS, payload)?;
                 Ok(reply)
             }
         }

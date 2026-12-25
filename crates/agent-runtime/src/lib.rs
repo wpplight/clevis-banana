@@ -2264,16 +2264,19 @@ mod tests {
         assert_eq!(failure.tool.as_deref(), Some("clevis.discover"));
         assert!(failure.retryable);
         assert!(response.resumable);
+        assert!(
+            failure.message.contains("missing dependency"),
+            "{}",
+            failure.message
+        );
         assert_eq!(model.requests.len(), 1);
-        assert_eq!(model.requests[0].tools.len(), 9);
+        // A missing gateway withholds clevis.* tools from the banana model
+        // catalog; only the ordinary UI tools remain exposed.
+        assert_eq!(model.requests[0].tools.len(), 6);
         assert!(model.requests[0]
             .tools
             .iter()
-            .any(|tool| tool.name == "clevis.discover"));
-        assert!(model.requests[0]
-            .tools
-            .iter()
-            .any(|tool| tool.name == "clevis.invoke"));
+            .all(|tool| !tool.name.starts_with("clevis.")));
         let audit = registry.all_audit_events();
         assert!(audit.iter().any(|event| {
             event.session_id.as_deref() == Some(BANANA_SINGLETON_SESSION_ID)

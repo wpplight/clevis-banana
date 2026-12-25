@@ -764,11 +764,17 @@ def check_banana(res, captured):
         "banana system session/preset",
         bundle,
     )
-    names = request_tool_names(request)
-    require(names == BANANA_TOOLS, "banana captured tools 9 incl clevis.*", bundle)
+    message = str(error.get("message") or "")
     require(
-        {"clevis.discover", "clevis.describe", "clevis.invoke"} <= names,
-        "banana captured includes gateway tools",
+        "missing dependency" in message and "/common/clevis-gateway" in message,
+        "banana missing dependency error message",
+        bundle,
+    )
+    names = request_tool_names(request)
+    require(names == UI_TOOLS, "banana captured tools 6 UI-only while gateway missing", bundle)
+    require(
+        not any(name.startswith("clevis.") for name in names),
+        "banana captured withholds clevis.* until gateway is available",
         bundle,
     )
 

@@ -303,6 +303,9 @@ struct UiState {
     workspaces: Vec<WorkspaceView>,
     sessions: Vec<SessionView>,
     workspace_error: Option<String>,
+    /// Active-service dependencies missing at runtime (for example the
+    /// optional `/common/clevis-gateway` capability behind `clevis.*` tools).
+    missing_dependencies: Vec<String>,
     model: model_ui::ModelUiState,
     model_selections: HashMap<String, model_ui::ModelSelectionView>,
 }
@@ -317,6 +320,7 @@ impl Default for UiState {
             workspaces: Vec::new(),
             sessions: Vec::new(),
             workspace_error: None,
+            missing_dependencies: Vec::new(),
             model: model_ui::ModelUiState::default(),
             model_selections: HashMap::new(),
         }
@@ -834,6 +838,32 @@ fn fetch_workspaces_and_sessions(
         &json!({}),
     )?;
     Ok((workspaces.workspaces, sessions.sessions))
+}
+
+fn refresh_dependencies(shared: &Shared) {
+    let reply = match shared.host.invoke(
+        rpc::imports::agent_runtime::PATH,
+        rpc::imports::agent_runtime::STATUS,
+        b"{}".to_vec(),
+    ) {
+        Ok(reply) => reply,
+        Err(_) => return,
+    };
+    let status: agent_contracts::RuntimeStatus = match serde_json::from_slice(&reply) {
+        Ok(status) => status,
+        Err(_) => return,
+    };
+    let mut missing: Vec<String> = status
+        .unavailable_tools
+        .iter()
+        .filter_map(|tool| tool.dependency.clone())
+        .collect();
+    missing.sort();
+    missing.dedup();
+    let mut ui = shared.lock_ui();
+    if ui.missing_dependencies != missing {
+        ui.missing_dependencies = missing;
+    }
 }
 
 fn refresh_workspaces(shared: &Shared) {
@@ -1398,6 +1428,13 @@ fn merged_status(shared: &Shared) -> Value {
             "model_selection_label".into(),
             json!(model_ui::selector_label(&ui, &active)),
         );
+        map.insert(
+            "dependencies".into(),
+            json!({
+                "gateway_available": ui.missing_dependencies.is_empty(),
+                "missing": ui.missing_dependencies,
+            }),
+        );
         map.insert("home_surface".into(), json!(HOME_SURFACE_ID));
         map.insert("sidebar_surface".into(), json!(SIDEBAR_SURFACE_ID));
         map.insert("agent_surface".into(), json!(AGENT_SURFACE_ID));
@@ -1436,8 +1473,8 @@ fn run_worker(shared: Arc<Shared>, instance_token: String) {
         } else if now >= next_workspace_refresh {
             refresh_workspaces(&shared);
             ensure_active_normal_session(&shared);
-            // Model plugin requests are single-concurrency; polling providers
-            // during a live model run would queue behind run and stall the UI
+            // Model/tool-plugin requests are single-concurrency; polling them
+            // during a live run would queue behind the run and stall the UI
             // worker (including stream updates). Refresh only while idle.
             let any_running = shared
                 .lock_ui()
@@ -1445,6 +1482,7 @@ fn run_worker(shared: Arc<Shared>, instance_token: String) {
                 .values()
                 .any(|chat| matches!(chat.status.as_str(), "running" | "stopping"));
             if !any_running {
+                refresh_dependencies(&shared);
                 model_ui::refresh_model_state(&shared);
             }
             next_workspace_refresh = now + WORKSPACE_REFRESH_INTERVAL;
@@ -3493,6 +3531,43 @@ mod tests {
         assert!(find_node(&warning, "banana.composer.vision_warning").is_some());
         let selection = model_ui::effective_selection(&ui, "ws-demo-s1");
         assert_eq!(model_ui::vision_support(&ui, &selection), Some(false));
+    }
+
+    #[test]
+    fn banana_chat_shows_missing_dependency_warning_and_recovers() {
+        let mut ui = sample_ui();
+        ui.active_session_id = BANANA_SINGLETON_SESSION_ID.into();
+        ui.missing_dependencies = vec!["/common/clevis-gateway".into()];
+        let chat = build_chat_contribution(&ui, None);
+        clevis_ui::validate_contribution(&chat).unwrap();
+        let warning = find_node(&chat, "banana.chat.dependency_warning").expect("warning card");
+        match warning {
+            UiNode::Card { tone, .. } => assert_eq!(*tone, Some(UiTone::Danger)),
+            _ => panic!("warning card expected"),
+        }
+        let text = visible_text(&chat).to_lowercase();
+        assert!(text.contains("gateway unavailable"), "{text}");
+        assert!(
+            text.contains("missing dependency /common/clevis-gateway"),
+            "{text}"
+        );
+        assert!(find_node(&chat, "banana.input").is_some());
+        assert!(find_node(&chat, "banana.model.selector").is_some());
+
+        // Normal project sessions do not show the Banana capability warning.
+        ui.active_session_id = "ws-demo-s1".into();
+        let normal_chat = build_chat_contribution(&ui, None);
+        clevis_ui::validate_contribution(&normal_chat).unwrap();
+        assert!(find_node(&normal_chat, "banana.chat.dependency_warning").is_none());
+
+        // Once the gateway is active again the warning disappears.
+        ui.active_session_id = BANANA_SINGLETON_SESSION_ID.into();
+        ui.missing_dependencies.clear();
+        let recovered = build_chat_contribution(&ui, None);
+        clevis_ui::validate_contribution(&recovered).unwrap();
+        assert!(find_node(&recovered, "banana.chat.dependency_warning").is_none());
+        assert!(find_node(&recovered, "banana.input").is_some());
+        assert!(find_node(&recovered, "banana.model.selector").is_some());
     }
 
     #[test]

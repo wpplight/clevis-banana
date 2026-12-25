@@ -2044,6 +2044,40 @@ pub(super) fn build_chat_contribution(ui: &UiState, bridge_error: Option<&str>) 
                 },
             ],
         });
+        if is_banana_direct && !ui.missing_dependencies.is_empty() {
+            let missing = ui.missing_dependencies.join(", ");
+            children.push(UiNode::Card {
+                id: "banana.chat.dependency_warning".into(),
+                title: None,
+                subtitle: None,
+                tone: Some(UiTone::Danger),
+                padding: Some(10),
+                elevation: UiElevation::Low,
+                max_width: None,
+                align: None,
+                selected: false,
+                action: None,
+                payload: None,
+                children: vec![UiNode::Row {
+                    id: "banana.chat.dependency_warning.row".into(),
+                    gap: Some(2),
+                    children: vec![
+                        UiNode::Badge {
+                            id: "banana.chat.dependency_warning.badge".into(),
+                            text: "MISSING DEPENDENCY".into(),
+                            tone: UiTone::Danger,
+                        },
+                        UiNode::Text {
+                            id: "banana.chat.dependency_warning.text".into(),
+                            text: format!(
+                                "Gateway unavailable: missing dependency {missing}; clevis.discover/describe/invoke are disabled until /common/clevis-gateway is active."
+                            ),
+                            style: UiTextStyle::Small,
+                        },
+                    ],
+                }],
+            });
+        }
         if let Some(error) = &chat.error {
             children.push(error_card(
                 "banana.chat.error_panel",

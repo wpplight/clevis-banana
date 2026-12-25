@@ -78,6 +78,14 @@ pub trait ClevisGateway {
     ) -> Result<ClevisDescribeResponse, GatewayError>;
 
     fn invoke(&self, request: &ClevisInvokeRequest) -> Result<ClevisInvokeResponse, GatewayError>;
+
+    /// Reports whether the gateway service is currently reachable. Returns
+    /// `Ok(())` for adapters that cannot be probed separately and
+    /// `GATEWAY_UNAVAILABLE` when the optional dependency is missing so the
+    /// registry can withhold dependent tools instead of advertising them.
+    fn availability(&self) -> Result<(), GatewayError> {
+        Ok(())
+    }
 }
 
 /// Default gateway used by core tests and when no gateway is configured.
@@ -90,7 +98,7 @@ pub struct UnavailableClevisGateway {
 impl Default for UnavailableClevisGateway {
     fn default() -> Self {
         Self {
-            reason: "no controlled ClevisGateway is available; provide /common/clevis-gateway (discover/describe/invoke) or a host gateway capability and grant agent-tools access".into(),
+            reason: "missing dependency /common/clevis-gateway: no controlled ClevisGateway is available; load plugins/common/clevis-gateway and grant agent-tools access".into(),
         }
     }
 }
@@ -104,6 +112,10 @@ impl UnavailableClevisGateway {
 }
 
 impl ClevisGateway for UnavailableClevisGateway {
+    fn availability(&self) -> Result<(), GatewayError> {
+        Err(GatewayError::gateway_unavailable(self.reason.clone()))
+    }
+
     fn discover(
         &self,
         _request: &ClevisDiscoverRequest,
