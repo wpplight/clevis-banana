@@ -105,34 +105,39 @@ fn bubble_card_with_images(
             style: UiTextStyle::Body,
         });
     }
-    UiNode::Card {
-        id: id.into(),
-        title: None,
-        subtitle: None,
-        tone: if is_user { None } else { Some(UiTone::Info) },
-        padding: Some(padding),
-        elevation: if is_user {
-            UiElevation::Low
-        } else {
-            UiElevation::Flat
-        },
-        max_width: Some(max_width),
-        align: Some(if is_user {
-            UiAlign::End
-        } else {
-            UiAlign::Start
-        }),
-        selected: false,
-        action: None,
-        payload: None,
-        children,
+    if is_user {
+        UiNode::Card {
+            id: id.into(),
+            title: None,
+            subtitle: None,
+            tone: None,
+            padding: Some(padding),
+            elevation: UiElevation::Low,
+            max_width: Some(max_width),
+            align: Some(UiAlign::End),
+            selected: false,
+            action: None,
+            payload: None,
+            children,
+        }
+    } else {
+        // Assistant replies render directly on the page background: no card
+        // border, tinted fill or shadow, only a modest content inset.
+        UiNode::Pane {
+            id: id.into(),
+            padding: Some(padding),
+            padding_bottom: None,
+            gap: Some(2),
+            grow: false,
+            children,
+        }
     }
 }
 
 fn streaming_bubble_card(
     id: &str,
     stream: &model_ui::ModelStreamView,
-    max_width: u16,
+    _max_width: u16,
     padding: u8,
 ) -> UiNode {
     let has_reasoning = !stream.reasoning.trim().is_empty();
@@ -164,18 +169,12 @@ fn streaming_bubble_card(
             reasoning_ms: None,
         });
     }
-    UiNode::Card {
+    UiNode::Pane {
         id: id.into(),
-        title: None,
-        subtitle: None,
-        tone: Some(UiTone::Info),
         padding: Some(padding),
-        elevation: UiElevation::Flat,
-        max_width: Some(max_width),
-        align: Some(UiAlign::Start),
-        selected: false,
-        action: None,
-        payload: None,
+        padding_bottom: None,
+        gap: Some(2),
+        grow: false,
         children,
     }
 }
@@ -352,11 +351,6 @@ pub(super) fn build_sidebar_contribution(
                         disabled: false,
                     },
                 ],
-            });
-            children.push(UiNode::Text {
-                id: format!("banana.sidebar.ws.{workspace_index}.path"),
-                text: truncate_bytes(&workspace.dir_path, 120),
-                style: UiTextStyle::Small,
             });
             let sessions: Vec<&SessionView> = ui
                 .sessions
@@ -1523,7 +1517,7 @@ fn build_model_menu(ui: &UiState, active: &str) -> Option<UiNode> {
 
 fn build_composer_node(ui: &UiState, chat: &ChatState, active: &str) -> UiNode {
     let running = matches!(chat.status.as_str(), "running" | "stopping");
-    let selector_label = model_ui::selector_label(ui, active);
+    let (selector_label, selector_detail) = model_ui::selector_parts(ui, active);
     let mut toolbar_children = vec![
         UiNode::IconButton {
             id: "banana.composer.new_chat".into(),
@@ -1549,15 +1543,15 @@ fn build_composer_node(ui: &UiState, chat: &ChatState, active: &str) -> UiNode {
             size: Some(14),
         });
     }
-    toolbar_children.push(UiNode::Button {
+    toolbar_children.push(UiNode::Select {
         id: "banana.model.selector".into(),
-        label: truncate_bytes(&selector_label, 80),
+        label: selector_label,
+        detail: selector_detail,
         action: "model.menu.toggle".into(),
         payload: None,
-        tone: UiTone::Neutral,
         selected: ui.model.menu_open,
         disabled: false,
-        compact: true,
+        max_width: Some(280),
     });
     toolbar_children.push(UiNode::IconButton {
         id: "banana.send".into(),
@@ -1742,7 +1736,7 @@ fn build_metrics_row(chat: &ChatState) -> UiNode {
 pub(super) fn build_chat_contribution(ui: &UiState, bridge_error: Option<&str>) -> UiContribution {
     let active = ui.active_session_id.clone();
     let has_active = !active.is_empty();
-    let (workspace_id, _session_name, preset) = session_info(ui, &active);
+    let (workspace_id, _session_name, _preset) = session_info(ui, &active);
     let is_banana_direct = active == BANANA_SINGLETON_SESSION_ID;
     let chat = ui
         .chats
@@ -1767,7 +1761,7 @@ pub(super) fn build_chat_contribution(ui: &UiState, bridge_error: Option<&str>) 
 
     let mut children = Vec::new();
     if has_active {
-        let mut header = vec![
+        let header = vec![
             UiNode::Avatar {
                 id: "banana.chat.avatar".into(),
                 src: None,
@@ -1798,40 +1792,7 @@ pub(super) fn build_chat_contribution(ui: &UiState, bridge_error: Option<&str>) 
                     },
                 ],
             },
-            UiNode::Spacer {
-                id: "banana.chat.header.spacer".into(),
-                size: None,
-                grow: true,
-            },
-            UiNode::Badge {
-                id: "banana.chat.preset".into(),
-                text: preset.as_str().into(),
-                tone: if is_banana_direct {
-                    UiTone::Warning
-                } else {
-                    UiTone::Neutral
-                },
-            },
-            UiNode::Badge {
-                id: "banana.chat.status".into(),
-                text: truncate_bytes(display_status(&chat.status), 60),
-                tone: tone_for_chat_status(&chat.status),
-            },
         ];
-        if let Some(workspace_id) = &workspace_id {
-            header.push(UiNode::IconButton {
-                id: "banana.chat.new_session".into(),
-                icon: UiIcon::Plus,
-                label: "New chat".into(),
-                action: "session.new".into(),
-                payload: Some(json!({"workspace_id": workspace_id})),
-                tone: UiTone::Neutral,
-                size: Some(28),
-                shape: UiButtonShape::Rounded,
-                selected: false,
-                disabled: false,
-            });
-        }
         children.push(UiNode::Row {
             id: "banana.chat.header".into(),
             gap: Some(3),

@@ -851,8 +851,11 @@ try:
     assert composer["type"] == "composer" and composer.get("model") is None and composer.get("hint") is None, composer
     assert find_node(chat_surface, "banana.composer.toolbar")["type"] == "toolbar"
     selector = find_node(chat_surface, "banana.model.selector")
-    assert selector["type"] == "button" and selector["action"] == "model.menu.toggle", selector
-    assert selector.get("compact") is True, selector
+    assert selector["type"] == "select" and selector["action"] == "model.menu.toggle", selector
+    assert selector.get("max_width") == 280 and selector.get("label"), selector
+    assert find_node(chat_surface, "banana.chat.preset") is None
+    assert find_node(chat_surface, "banana.chat.status") is None
+    assert find_node(chat_surface, "banana.chat.new_session") is None
     new_chat = find_node(chat_surface, "banana.composer.new_chat")
     assert new_chat["type"] == "icon_button" and new_chat["action"] == "chat.new", new_chat
     assert find_node(chat_surface, "banana.composer.attach") is None
@@ -878,7 +881,10 @@ try:
     assert "Appearance, grants and plugins" not in payload_text(sidebar)
     assert find_node(sidebar, "banana.sidebar.projects.header")["type"] == "section_header"
     assert find_node(sidebar, "banana.sidebar.ws.0.new")["type"] == "icon_button"
-    assert node_field(chat_surface, "banana.chat.preset") == "normal"
+    assert find_node(sidebar, "banana.sidebar.ws.0.path") is None
+    assert "/tmp/demo" not in payload_text(sidebar)
+    assert node_field(sidebar, "banana.sidebar.ws.0.name") == "Demo Project"
+    assert "Project session" in node_field(chat_surface, "banana.chat.subtitle")
     assert "Release checklist" in payload_text(chat_surface)
     assert "banana.agent.input" not in payload_text(chat_surface), "banana floating input leaked into center"
     assert "UI tools only" not in payload_text(chat_surface)
@@ -989,6 +995,18 @@ try:
         desc="normal chat surface with messages",
     )
     save_json("surface-chat-normal-done.json", chat_normal_done)
+    message_bubbles = {}
+    for node in walk_nodes(chat_normal_done["contribution"]["root"]):
+        nid = str(node.get("id", ""))
+        if nid.startswith("banana.chat.message.") and nid.count(".") == 3:
+            message_bubbles[nid] = node.get("type")
+    assert "card" in message_bubbles.values(), message_bubbles
+    assistant_ids = [nid for nid, kind in message_bubbles.items() if kind == "pane"]
+    assert assistant_ids, message_bubbles
+    assert any(
+        find_node(chat_normal_done, f"{nid}.markdown") is not None
+        for nid in assistant_ids
+    ), message_bubbles
     time.sleep(0.25)
     image_after_normal, _ = screenshot("02-normal-chat.png")
 
@@ -1003,7 +1021,7 @@ try:
     _, banana_chat_surface = wait_surface(
         CHAT,
         lambda s: node_field(s, "banana.chat.title") == "Super Banana"
-        and node_field(s, "banana.chat.preset") == "banana"
+        and "Direct session" in node_field(s, "banana.chat.subtitle")
         and node_field(s, "banana.chat.scope") == "Full Clevis control"
         and find_node(s, "banana.input") is not None,
         desc="main chat column shows the Super Banana direct session",
@@ -1045,7 +1063,7 @@ try:
     )
     wait_surface(
         CHAT,
-        lambda s: node_field(s, "banana.chat.preset") == "normal"
+        lambda s: "Project session" in node_field(s, "banana.chat.subtitle")
         and "Release checklist" in payload_text(s),
         desc="normal project session chat restored",
     )

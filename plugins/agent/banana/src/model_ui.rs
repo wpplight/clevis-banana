@@ -416,10 +416,13 @@ pub(super) fn effective_selection(ui: &UiState, session_id: &str) -> ModelSelect
     }
 }
 
-pub(super) fn selector_label(ui: &UiState, session_id: &str) -> String {
+/// Splits the model selector display into the primary provider/model label
+/// and an optional reasoning-effort detail. Both come from real selection
+/// data; the renderer draws the chevron and handles ellipsis.
+pub(super) fn selector_parts(ui: &UiState, session_id: &str) -> (String, Option<String>) {
     let selection = effective_selection(ui, session_id);
     let Some(provider_name) = selection.provider.as_deref() else {
-        return "模型未配置 ˅".into();
+        return ("模型未配置".into(), None);
     };
     let summary = ui
         .model
@@ -428,7 +431,7 @@ pub(super) fn selector_label(ui: &UiState, session_id: &str) -> String {
         .find(|provider| provider.name == provider_name);
     if let Some(provider) = summary {
         if provider.kind == "mock" && !provider.allow_mock_test {
-            return "模型未配置 ˅".into();
+            return ("模型未配置".into(), None);
         }
     }
     let provider_label = if provider_name == "default" {
@@ -444,17 +447,22 @@ pub(super) fn selector_label(ui: &UiState, session_id: &str) -> String {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or("no model");
-    let mut label = format!("{provider_label}/{model_label}");
-    if let Some(effort) = selection
+    let primary = truncate_bytes(&format!("{provider_label}/{model_label}"), 120);
+    let detail = selection
         .effort
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-    {
-        label.push_str(&format!(" · {effort}"));
+        .map(|value| truncate_bytes(value, 40));
+    (primary, detail)
+}
+
+pub(super) fn selector_label(ui: &UiState, session_id: &str) -> String {
+    let (primary, detail) = selector_parts(ui, session_id);
+    match detail {
+        Some(detail) => format!("{primary} · {detail}"),
+        None => primary,
     }
-    label.push_str(" ˅");
-    truncate_bytes(&label, 80)
 }
 
 /// Vision capability for the current session model when it is known from

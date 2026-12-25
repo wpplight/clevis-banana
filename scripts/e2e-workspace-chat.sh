@@ -604,7 +604,8 @@ try:
     )
     panel_input = find_node(surface_done, "banana.input")
     assert panel_input is not None and panel_input.get("value") in ("", None), panel_input
-    assert find_node(surface_done, "banana.chat.status")["text"] == "Completed"
+    done_status_text = find_node(surface_done, "banana.chat.status_text")["text"]
+    assert done_status_text == "Completed" or done_status_text.startswith("Worked for"), done_status_text
     save_json("status-after-submit.json", done1)
     save_json("history-after-submit.json", entries)
     save_json("surface-after-submit.json", surface_done)
@@ -630,7 +631,7 @@ try:
         and find_node(s, "banana.chat.cancel") is not None,
         desc="confirm/cancel controls on paused panel",
     )
-    assert find_node(surface_paused, "banana.chat.status")["text"] == "Needs approval", surface_paused
+    assert find_node(surface_paused, "banana.chat.status_text")["text"] == "Needs approval", surface_paused
     save_json("status-awaiting-confirmation.json", paused)
     save_json("surface-awaiting-confirmation.json", surface_paused)
     # Wait until GPUI has synced the paused surface (confirm button visible)
@@ -724,7 +725,7 @@ try:
     _, surface_cancelled = wait_surface(
         lambda s: find_node(s, "banana.chat.confirm") is None
         and find_node(s, "banana.chat.cancel") is None
-        and find_node(s, "banana.chat.status")["text"] == "Stopped",
+        and find_node(s, "banana.chat.status_text")["text"] == "Stopped",
         desc="cancelled panel without confirm controls",
     )
     assert find_node(surface_cancelled, "banana.input") is not None, surface_cancelled

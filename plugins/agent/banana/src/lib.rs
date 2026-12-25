@@ -2196,6 +2196,11 @@ mod tests {
             .filter_map(|node| match node {
                 UiNode::Text { text, .. } => Some(text.clone()),
                 UiNode::Button { label, .. } => Some(label.clone()),
+                UiNode::Select { label, detail, .. } => Some(format!(
+                    "{} {}",
+                    label,
+                    detail.as_deref().unwrap_or_default()
+                )),
                 UiNode::ListItem {
                     title, subtitle, ..
                 } => Some(format!(
@@ -2306,6 +2311,8 @@ mod tests {
         ] {
             assert!(rendered.contains(needle), "missing {needle}");
         }
+        assert!(find_node(&sidebar, "banana.sidebar.ws.0.path").is_none());
+        assert!(!rendered.contains("/tmp/demo"));
         // The hidden overlay must not leave stale drag/floating guidance.
         for stale in [
             "Drag the banana",
@@ -2393,10 +2400,9 @@ mod tests {
             panic!("chat title");
         };
         assert_eq!(text, "Super Banana");
-        let UiNode::Badge { text, .. } = find_node(&chat, "banana.chat.preset").unwrap() else {
-            panic!("chat preset badge");
-        };
-        assert_eq!(text, "banana");
+        assert!(find_node(&chat, "banana.chat.preset").is_none());
+        assert!(find_node(&chat, "banana.chat.status").is_none());
+        assert!(find_node(&chat, "banana.chat.new_session").is_none());
         let UiNode::Badge { text, .. } = find_node(&chat, "banana.chat.scope").unwrap() else {
             panic!("chat scope badge");
         };
@@ -2422,18 +2428,22 @@ mod tests {
         let rendered = serde_json::to_string(&chat).unwrap();
         for needle in [
             "Release checklist",
+            "Project session",
             "banana.messages",
             "banana.input",
             "banana.send",
             "banana.model.selector",
-            "banana.chat.status",
             "banana.chat.disclaimer",
             "问任何问题",
             "hello normal",
-            "normal",
         ] {
             assert!(rendered.contains(needle), "missing {needle}");
         }
+        assert!(find_node(&chat, "banana.chat.preset").is_none());
+        assert!(find_node(&chat, "banana.chat.status").is_none());
+        assert!(find_node(&chat, "banana.chat.new_session").is_none());
+        let sidebar = build_sidebar_contribution(&ui, None);
+        assert!(find_node(&sidebar, "banana.sidebar.ws.0.new").is_some());
         assert!(!rendered.contains("banana.composer.attach"));
         assert!(!rendered.contains("banana.composer.plus"));
         assert!(!rendered.contains("Paperclip"));
@@ -2464,7 +2474,20 @@ mod tests {
         assert!(model.is_none());
         assert!(hint.is_none());
         assert!(find_node(&chat, "banana.composer.toolbar").is_some());
-        assert!(find_node(&chat, "banana.model.selector").is_some());
+        let UiNode::Select {
+            action,
+            label,
+            detail,
+            max_width,
+            ..
+        } = find_node(&chat, "banana.model.selector").unwrap()
+        else {
+            panic!("model selector");
+        };
+        assert_eq!(action, "model.menu.toggle");
+        assert_eq!(label, "模型未配置");
+        assert!(detail.is_none());
+        assert_eq!(*max_width, Some(280));
         assert!(find_node(&chat, "banana.chat.disclaimer").is_some());
         let UiNode::IconButton {
             icon,
@@ -2781,7 +2804,7 @@ mod tests {
         });
         assert_eq!(
             model_ui::selector_label(&ui, "ws-demo-s1"),
-            "magpie/deepseek-v4.1-flash-free · max ˅"
+            "magpie/deepseek-v4.1-flash-free · max"
         );
         {
             let chat = ui.chats.get_mut("ws-demo-s1").unwrap();
@@ -2801,10 +2824,13 @@ mod tests {
         }
         let streaming = build_chat_contribution(&ui, None);
         clevis_ui::validate_contribution(&streaming).unwrap();
-        let UiNode::Card { children, .. } = find_node(&streaming, "banana.chat.streaming").unwrap()
+        let UiNode::Pane {
+            children, padding, ..
+        } = find_node(&streaming, "banana.chat.streaming").unwrap()
         else {
-            panic!("streaming bubble");
+            panic!("streaming reply");
         };
+        assert_eq!(*padding, Some(12));
         assert_eq!(
             visible_text(&streaming),
             visible_text(&streaming).to_lowercase(),
@@ -2813,6 +2839,19 @@ mod tests {
         assert!(children.iter().any(
             |child| matches!(child, UiNode::Markdown { text, .. } if text == "partial real answer")
         ));
+        let UiNode::Select { label, detail, .. } =
+            find_node(&streaming, "banana.model.selector").unwrap()
+        else {
+            panic!("model selector");
+        };
+        assert_eq!(label, "magpie/deepseek-v4.1-flash-free");
+        assert_eq!(detail.as_deref(), Some("max"));
+        assert!(matches!(
+            find_node(&streaming, "banana.chat.message.1").unwrap(),
+            UiNode::Card { .. }
+        ));
+        assert!(find_node(&streaming, "banana.chat.status_spinner").is_some());
+        assert!(find_node(&streaming, "banana.chat.status_icon").is_none());
         assert!(find_node(&streaming, "banana.model.ttft").is_some());
         assert!(find_node(&streaming, "banana.model.speed").is_some());
         assert!(find_node(&streaming, "banana.model.tokens").is_some());
@@ -2842,6 +2881,50 @@ mod tests {
         assert!(text.contains("MODEL_ERROR"));
         assert!(text.contains("missing credential"));
         assert!(find_node(&failed, "banana.chat.streaming").is_none());
+        assert!(find_node(&failed, "banana.chat.status_spinner").is_none());
+        assert!(find_node(&failed, "banana.chat.status_icon").is_some());
+    }
+
+    #[test]
+    fn assistant_reply_is_flat_without_card_and_keeps_markdown_and_images() {
+        let mut ui = sample_ui();
+        let data_uri = clevis_ui::png_data_uri(BANANA_PNG);
+        let chat_state = ui.chats.get_mut("ws-demo-s1").unwrap();
+        chat_state.messages.push(ChatMessageView {
+            role: "assistant".into(),
+            text: "# Plan\n\n- **bold** item".into(),
+            images: vec![ChatImageView {
+                key: "img-1.png".into(),
+                mime: "image/png".into(),
+                width: Some(64),
+                height: Some(32),
+                data_uri: Some(data_uri),
+            }],
+        });
+        let chat = build_chat_contribution(&ui, None);
+        clevis_ui::validate_contribution(&chat).unwrap();
+        assert!(matches!(
+            find_node(&chat, "banana.chat.message.1").unwrap(),
+            UiNode::Card { .. }
+        ));
+        assert!(matches!(
+            find_node(&chat, "banana.chat.message.2").unwrap(),
+            UiNode::Pane {
+                padding: Some(12),
+                ..
+            }
+        ));
+        let UiNode::Markdown { text, .. } =
+            find_node(&chat, "banana.chat.message.2.markdown").unwrap()
+        else {
+            panic!("assistant markdown");
+        };
+        assert!(text.contains("**bold**"));
+        let UiNode::Image { src, .. } = find_node(&chat, "banana.chat.message.2.image.0").unwrap()
+        else {
+            panic!("assistant image");
+        };
+        assert!(src.starts_with("data:image/png;base64,"));
     }
 
     #[test]
@@ -2875,13 +2958,18 @@ mod tests {
         let menu_chat = build_chat_contribution(&ui, None);
         clevis_ui::validate_contribution(&menu_chat).unwrap();
         assert!(find_node(&menu_chat, "banana.model.menu").is_some());
-        let UiNode::Button { action, label, .. } =
-            find_node(&menu_chat, "banana.model.selector").unwrap()
+        let UiNode::Select {
+            action,
+            label,
+            detail,
+            ..
+        } = find_node(&menu_chat, "banana.model.selector").unwrap()
         else {
-            panic!("selector button");
+            panic!("selector");
         };
         assert_eq!(action, "model.menu.toggle");
-        assert!(label.contains("magpie") && label.contains("model-a"));
+        assert_eq!(label, "magpie/model-a");
+        assert!(detail.is_none());
         let UiNode::Button {
             action: settings_action,
             payload: settings_payload,

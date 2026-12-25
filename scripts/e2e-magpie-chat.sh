@@ -579,7 +579,7 @@ try:
         "banana.home",
         lambda s: find_node(s, "banana.input") is not None
         and node_field(s, "banana.chat.title") == "Super Banana"
-        and node_field(s, "banana.chat.preset") == "banana",
+        and "Direct session" in node_field(s, "banana.chat.subtitle"),
         desc="Banana direct chat opened in the main column",
     )
     wait_element_synced("banana.home", "banana.input")
@@ -767,6 +767,10 @@ try:
         lambda s: any(
             node.get("action") == "model.edit.provider" and node.get("label") == "magpie"
             for node in walk_nodes(s["contribution"]["root"])
+        )
+        and any(
+            node.get("action") == "model.edit.provider" and node.get("label") == "keytest"
+            for node in walk_nodes(s["contribution"]["root"])
         ),
         desc="provider buttons after saving keytest",
     )[1]
@@ -908,7 +912,8 @@ try:
     wait_surface(
         "banana.home",
         lambda s: all(
-            node.get("id") != "banana.model.selector" or "high" in str(node.get("label"))
+            node.get("id") != "banana.model.selector"
+            or (node.get("type") == "select" and node.get("detail") == "high")
             for node in walk_nodes(s["contribution"]["root"])
         )
         and "high" in (banana_status().get("model_selection_label") or ""),
@@ -946,12 +951,17 @@ try:
         if node.get("action") == "model.select_effort" and node.get("label") == "max"
     )
     bridge_action("banana.home", max_node["id"], "model.select_effort")
-    expected_label = f"magpie/{model} · max ˅"
+    expected_primary = f"magpie/{model}"
+    expected_label = f"magpie/{model} · max"
     wait_surface(
         "banana.home",
         lambda s: all(
             node.get("id") != "banana.model.selector"
-            or node.get("label") == expected_label
+            or (
+                node.get("type") == "select"
+                and node.get("label") == expected_primary
+                and node.get("detail") == "max"
+            )
             for node in walk_nodes(s["contribution"]["root"])
         )
         and (banana_status().get("model_selection_label") or "") == expected_label,
@@ -1063,7 +1073,9 @@ try:
     print(f"real final answer: {final_answer!r}")
     _, home_surface = wait_surface(
         "banana.home",
-        lambda s: node_field(s, "banana.chat.status") == "Completed"
+        lambda s: str(node_field(s, "banana.chat.status_text")).startswith(
+            ("Completed", "Worked for")
+        )
         and "You" in payload_text(s)
         and final_answer[:80] in payload_text(s),
         desc="main Banana chat surface with real model answer",
@@ -1086,7 +1098,9 @@ try:
     assert stream.get("usage", {}).get("output_tokens", 0) > 0, stream
     assert stream.get("total_tokens", 0) > 0, stream
     selector_node = find_node(home_surface, "banana.model.selector")
-    assert selector_node is not None and "max" in str(selector_node.get("label")), selector_node
+    assert selector_node is not None and selector_node.get("type") == "select", selector_node
+    assert selector_node.get("detail") == "max", selector_node
+    assert selector_node.get("label") == f"magpie/{model}", selector_node
     assert model.split("/")[-1] in str(selector_node.get("label")), selector_node
     for required in [
         "banana.model.selector",
@@ -1306,7 +1320,7 @@ loop.run()
     wait_surface(
         "banana.home",
         lambda s: node_field(s, "banana.chat.title") == "Normal real chat"
-        and node_field(s, "banana.chat.preset") == "normal"
+        and "Project session" in node_field(s, "banana.chat.subtitle")
         and node_field(s, "banana.chat.scope") == "UI actions",
         desc="normal project session selected",
     )
@@ -1401,8 +1415,9 @@ loop.run()
     _, restart_surface = wait_surface(
         "banana.home",
         lambda s: find_node(s, "banana.model.selector") is not None
+        and find_node(s, "banana.model.selector").get("type") == "select"
         and "magpie" in str(find_node(s, "banana.model.selector").get("label"))
-        and "max" in str(find_node(s, "banana.model.selector").get("label")),
+        and find_node(s, "banana.model.selector").get("detail") == "max",
         timeout=20,
         desc="persisted provider/model/effort in selector after host restart",
     )
