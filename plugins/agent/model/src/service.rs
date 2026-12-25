@@ -10,6 +10,14 @@ use agent_model::{
 };
 use serde_json::{json, Value};
 
+#[derive(Clone, Debug, Default)]
+struct StreamToolCallSnapshot {
+    index: usize,
+    id: Option<String>,
+    name: String,
+    arguments: String,
+}
+
 struct StreamSnapshot {
     session_id: String,
     sequence: u64,
@@ -27,13 +35,17 @@ struct StreamSnapshot {
     cache_hit_percent: Option<f64>,
     tool_call_indices: HashSet<usize>,
     tool_call_count: usize,
+    tool_calls: Vec<StreamToolCallSnapshot>,
     error_code: Option<String>,
     error_message: Option<String>,
 }
 
 impl StreamSnapshot {
     fn refresh_metrics(&mut self) {
-        self.tool_call_count = self.tool_call_count.max(self.tool_call_indices.len());
+        self.tool_call_count = self
+            .tool_call_count
+            .max(self.tool_call_indices.len())
+            .max(self.tool_calls.len());
         self.tokens_per_second = if self.usage.output_tokens > 0 && self.elapsed_ms > 0 {
             let generation_ms = match self.ttft_ms {
                 Some(ttft) => self.elapsed_ms.saturating_sub(ttft).max(1),
@@ -75,6 +87,16 @@ impl StreamSnapshot {
             "tokens_per_second": self.tokens_per_second,
             "cache_hit_percent": self.cache_hit_percent,
             "tool_call_count": self.tool_call_count,
+            "tool_calls": self
+                .tool_calls
+                .iter()
+                .map(|call| json!({
+                    "index": call.index,
+                    "id": call.id,
+                    "name": call.name,
+                    "arguments": call.arguments,
+                }))
+                .collect::<Vec<_>>(),
             "error": self.error_code.as_ref().map(|code| json!({
                 "code": code,
                 "message": self.error_message.clone().unwrap_or_default(),
@@ -242,6 +264,7 @@ impl ModelService {
                     cache_hit_percent: None,
                     tool_call_indices: HashSet::new(),
                     tool_call_count: 0,
+                    tool_calls: Vec::new(),
                     error_code: None,
                     error_message: None,
                 },
@@ -297,6 +320,35 @@ impl ModelService {
                         snapshot.ttft_ms = Some(elapsed_ms);
                     }
                     snapshot.tool_call_indices.insert(index);
+                    let slot = if let Some(slot) = snapshot
+                        .tool_calls
+                        .iter_mut()
+                        .find(|call| call.index == index)
+                    {
+                        slot
+                    } else {
+                        snapshot.tool_calls.push(StreamToolCallSnapshot {
+                            index,
+                            ..StreamToolCallSnapshot::default()
+                        });
+                        snapshot.tool_calls.sort_by_key(|call| call.index);
+                        snapshot
+                            .tool_calls
+                            .iter_mut()
+                            .find(|call| call.index == index)
+                            .expect("inserted tool call slot")
+                    };
+                    if let Some(id) = id {
+                        if !id.is_empty() && slot.id.is_none() {
+                            slot.id = Some(id);
+                        }
+                    }
+                    if let Some(name) = name {
+                        if !name.is_empty() {
+                            slot.name.push_str(&name);
+                        }
+                    }
+                    slot.arguments.push_str(&arguments_delta);
                 }
                 StreamEvent::Usage { usage } => {
                     snapshot.usage = add_usage(&base, &usage);
@@ -315,6 +367,22 @@ impl ModelService {
                     }
                     snapshot.tool_call_count =
                         snapshot.tool_call_count.max(response.tool_calls.len());
+                    if snapshot.tool_calls.is_empty() && !response.tool_calls.is_empty() {
+                        snapshot.tool_calls = response
+                            .tool_calls
+                            .iter()
+                            .enumerate()
+                            .map(|(index, call)| StreamToolCallSnapshot {
+                                index,
+                                id: Some(call.id.clone()),
+                                name: call.name.clone(),
+                                arguments: call
+                                    .arguments_json
+                                    .clone()
+                                    .unwrap_or_else(|| call.arguments.to_string()),
+                            })
+                            .collect();
+                    }
                     snapshot.phase = "completed".into();
                     result = Some(response);
                 }
@@ -323,7 +391,7 @@ impl ModelService {
             let terminal = snapshot.phase != "streaming";
             let should_emit = terminal
                 || last_emit
-                    .map(|instant| instant.elapsed() >= Duration::from_millis(80))
+                    .map(|instant| instant.elapsed() >= Duration::from_millis(50))
                     .unwrap_or(true);
             let state = if should_emit {
                 Some(snapshot.to_json())
@@ -357,6 +425,22 @@ impl ModelService {
                     }
                 }
                 snapshot.tool_call_count = snapshot.tool_call_count.max(response.tool_calls.len());
+                if snapshot.tool_calls.is_empty() && !response.tool_calls.is_empty() {
+                    snapshot.tool_calls = response
+                        .tool_calls
+                        .iter()
+                        .enumerate()
+                        .map(|(index, call)| StreamToolCallSnapshot {
+                            index,
+                            id: Some(call.id.clone()),
+                            name: call.name.clone(),
+                            arguments: call
+                                .arguments_json
+                                .clone()
+                                .unwrap_or_else(|| call.arguments.to_string()),
+                        })
+                        .collect();
+                }
                 snapshot.phase = "completed".into();
                 snapshot.error_code = None;
                 snapshot.error_message = None;
@@ -729,6 +813,128 @@ mod tests {
         assert!(
             emitted.iter().any(|text| text == "Hello"),
             "listener never received the final stream snapshot: {emitted:?}"
+        );
+    }
+
+    #[test]
+    fn live_stream_state_emits_incremental_reasoning_text_and_tool_call_deltas() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 8192];
+            let _ = stream.read(&mut buffer);
+            let headers =
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+            stream.write_all(headers.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            let chunks = [
+                r#"{"id":"sse-1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"Think "},"finish_reason":null}]}"#,
+                r#"{"id":"sse-1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"reasoning_content":"more"},"finish_reason":null}]}"#,
+                r#"{"id":"sse-1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"content":"Hel"},"finish_reason":null}]}"#,
+                r#"{"id":"sse-1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"content":"lo"},"finish_reason":null}]}"#,
+                r#"{"id":"sse-1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"list","arguments":"{\"tar"}}]},"finish_reason":null}]}"#,
+                r#"{"id":"sse-1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"get\":\"x\"}"}}]},"finish_reason":null}]}"#,
+                r#"{"id":"sse-1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":7,"completion_tokens":5,"total_tokens":12}}"#,
+            ];
+            for chunk in chunks {
+                stream
+                    .write_all(format!("data: {chunk}\n\n").as_bytes())
+                    .unwrap();
+                stream.flush().unwrap();
+                std::thread::sleep(Duration::from_millis(90));
+            }
+            stream.write_all(b"data: [DONE]\n\n").unwrap();
+            stream.flush().unwrap();
+        });
+        let config = format!(
+            r#"{{"kind":"openai_chat_completions","base_url":"http://{}/v1","api_key":"test-key","model":"m"}}"#,
+            address
+        );
+        let mut service = ModelService::from_config(config.as_bytes()).unwrap();
+        let emitted: Arc<std::sync::Mutex<Vec<serde_json::Value>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        {
+            let emitted = Arc::clone(&emitted);
+            service.set_stream_listener(Some(Arc::new(move |_session, state| {
+                emitted.lock().unwrap().push(state.clone());
+            })));
+        }
+        let response = service
+            .run(ChatRequest {
+                messages: vec![ChatMessage::user("hi")],
+                session_id: Some("s-reason".into()),
+                ..ChatRequest::default()
+            })
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(response.content, "Hello");
+        assert_eq!(response.reasoning.as_deref(), Some("Think more"));
+        assert_eq!(response.tool_calls.len(), 1);
+        assert_eq!(response.tool_calls[0].id, "call_1");
+        assert_eq!(response.tool_calls[0].name, "list");
+        assert_eq!(response.tool_calls[0].arguments, json!({"target": "x"}));
+
+        let frames = emitted.lock().unwrap();
+        let streaming_reasoning: Vec<usize> = frames
+            .iter()
+            .filter(|state| state["phase"] == "streaming")
+            .filter_map(|state| state["reasoning"].as_str().map(str::len))
+            .collect();
+        assert!(
+            streaming_reasoning.iter().any(|len| *len == "Think ".len()),
+            "missing first reasoning delta frame: {streaming_reasoning:?}"
+        );
+        assert!(
+            streaming_reasoning
+                .iter()
+                .any(|len| *len == "Think more".len()),
+            "missing second reasoning delta frame: {streaming_reasoning:?}"
+        );
+        let streaming_text: Vec<usize> = frames
+            .iter()
+            .filter(|state| state["phase"] == "streaming")
+            .filter_map(|state| state["text"].as_str().map(str::len))
+            .collect();
+        assert!(
+            streaming_text.contains(&"Hel".len()) && streaming_text.contains(&"Hello".len()),
+            "missing incremental text frames: {streaming_text:?}"
+        );
+        let partial_tool = frames
+            .iter()
+            .filter(|state| state["phase"] == "streaming")
+            .find(|state| {
+                state["tool_calls"]
+                    .as_array()
+                    .map(|calls| {
+                        calls.first().is_some_and(|call| {
+                            call["name"] == "list"
+                                && call["arguments"]
+                                    .as_str()
+                                    .is_some_and(|args| args.contains("tar"))
+                        })
+                    })
+                    .unwrap_or(false)
+            });
+        assert!(
+            partial_tool.is_some(),
+            "missing partial tool call frame: {frames:?}"
+        );
+        let final_state = service.stream_state("s-reason").unwrap();
+        assert_eq!(final_state["phase"], "completed");
+        assert_eq!(final_state["reasoning"], "Think more");
+        assert_eq!(final_state["text"], "Hello");
+        assert_eq!(final_state["tool_call_count"], 1);
+        assert_eq!(final_state["tool_calls"][0]["id"], "call_1");
+        assert_eq!(final_state["tool_calls"][0]["name"], "list");
+        assert_eq!(
+            final_state["tool_calls"][0]["arguments"],
+            "{\"target\":\"x\"}"
         );
     }
 }

@@ -286,6 +286,8 @@ pub fn run_agent_loop<C: ContextPort, M: ModelPort, T: ToolsPort, B: BananaPort>
                 tool_call_id: Some(call.id.clone()),
                 tool_calls: None,
                 is_error: Some(true),
+                reasoning: None,
+                duration_ms: None,
 
                 images: None,
             };
@@ -352,6 +354,8 @@ pub fn run_agent_loop<C: ContextPort, M: ModelPort, T: ToolsPort, B: BananaPort>
                 tool_call_id: Some(call.id.clone()),
                 tool_calls: None,
                 is_error: Some(true),
+                reasoning: None,
+                duration_ms: None,
 
                 images: None,
             };
@@ -376,6 +380,8 @@ pub fn run_agent_loop<C: ContextPort, M: ModelPort, T: ToolsPort, B: BananaPort>
             tool_call_id: None,
             tool_calls: None,
             is_error: None,
+            reasoning: None,
+            duration_ms: None,
             images: request.images.clone(),
         };
         if let Err(error) = context.append(append) {
@@ -585,6 +591,8 @@ pub fn run_agent_loop<C: ContextPort, M: ModelPort, T: ToolsPort, B: BananaPort>
                 tool_call_id: None,
                 tool_calls: None,
                 is_error: None,
+                reasoning: assistant_reasoning(&response.reasoning),
+                duration_ms: None,
 
                 images: None,
             };
@@ -631,6 +639,8 @@ pub fn run_agent_loop<C: ContextPort, M: ModelPort, T: ToolsPort, B: BananaPort>
             tool_call_id: None,
             tool_calls: Some(calls.clone()),
             is_error: None,
+            reasoning: assistant_reasoning(&response.reasoning),
+            duration_ms: None,
 
             images: None,
         };
@@ -823,8 +833,11 @@ impl<C: ContextPort, T: ToolsPort, B: BananaPort> ExecuteContext<'_, C, T, B> {
                 preset: self.preset,
                 timeout_ms: Some(remaining_ms.max(1)),
             };
+            let tool_started = Instant::now();
             match self.tools.execute(execute_request) {
                 Ok(result) => {
+                    let duration_ms =
+                        tool_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
                     let content = match serde_json::to_string(&result) {
                         Ok(content) => content,
                         Err(error) => {
@@ -849,6 +862,8 @@ impl<C: ContextPort, T: ToolsPort, B: BananaPort> ExecuteContext<'_, C, T, B> {
                         tool_call_id: Some(call.id.clone()),
                         tool_calls: None,
                         is_error: Some(false),
+                        reasoning: None,
+                        duration_ms: Some(duration_ms),
 
                         images: None,
                     };
@@ -876,6 +891,8 @@ impl<C: ContextPort, T: ToolsPort, B: BananaPort> ExecuteContext<'_, C, T, B> {
                             error: failure(code, message, Some(call.name.clone()), true),
                         });
                     }
+                    let duration_ms =
+                        tool_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
                     let content = serde_json::to_string(&json!({
                         "ok": false,
                         "error": {
@@ -893,6 +910,8 @@ impl<C: ContextPort, T: ToolsPort, B: BananaPort> ExecuteContext<'_, C, T, B> {
                         tool_call_id: Some(call.id.clone()),
                         tool_calls: None,
                         is_error: Some(true),
+                        reasoning: None,
+                        duration_ms: Some(duration_ms),
 
                         images: None,
                     };
@@ -986,6 +1005,13 @@ fn structured_response(
         }),
         resumable,
     }
+}
+
+fn assistant_reasoning(reasoning: &Option<String>) -> Option<String> {
+    reasoning
+        .as_ref()
+        .filter(|text| !text.trim().is_empty())
+        .cloned()
 }
 
 fn failure(
@@ -2030,6 +2056,63 @@ mod tests {
         assert_eq!(entries[2].role, ContextRole::Tool);
         assert_eq!(entries[3].role, ContextRole::Assistant);
         assert_eq!(entries[3].content, "done");
+
+        // Provider reasoning stays a separate field on both assistant steps
+        // and never leaks into the answer content replayed to providers.
+        let second = &model.requests[1];
+        let assistant_call = second
+            .messages
+            .iter()
+            .find(|message| message.role == Role::Assistant)
+            .unwrap();
+        assert!(assistant_call
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .is_empty());
+        assert_eq!(assistant_call.reasoning, None);
+    }
+
+    #[test]
+    fn reasoning_and_tool_duration_persist_separately_from_content() {
+        let adapter = Arc::new(MemoryUiAdapter::demo());
+        let mut registry = ToolRegistry::new(Box::new(SharedAdapter(adapter)));
+        let mut store = ContextStore::default();
+        let mut banana = RecordingBanana::default();
+        let mut tool_response = tool_chat_response(vec![("c1", "list", json!({}))]);
+        tool_response.reasoning = Some("step one thinking".into());
+        let mut final_response = text_chat_response("answer body");
+        final_response.reasoning = Some("final thinking".into());
+        let mut model = ScriptedModelPort::from_responses(vec![tool_response, final_response]);
+        let config = RuntimeConfig::default();
+        let cancel = RuntimeCancel::new();
+        let response = run_loop(
+            &mut store,
+            &mut model,
+            &mut registry,
+            &mut banana,
+            &config,
+            request("s-reason", "list then answer"),
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(response.status, RunStatus::Completed);
+        let entries = history(&store, "s-reason");
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].role, ContextRole::User);
+        assert_eq!(entries[0].reasoning, None);
+        assert_eq!(entries[1].role, ContextRole::Assistant);
+        assert_eq!(entries[1].content, "");
+        assert_eq!(entries[1].reasoning.as_deref(), Some("step one thinking"));
+        assert!(!entries[1].content.contains("step one thinking"));
+        assert_eq!(entries[2].role, ContextRole::Tool);
+        assert_eq!(entries[2].tool_call_id.as_deref(), Some("c1"));
+        assert_eq!(entries[2].reasoning, None);
+        assert!(entries[2].duration_ms.is_some());
+        assert_eq!(entries[3].role, ContextRole::Assistant);
+        assert_eq!(entries[3].content, "answer body");
+        assert_eq!(entries[3].reasoning.as_deref(), Some("final thinking"));
+        assert!(!entries[3].content.contains("final thinking"));
     }
 
     #[test]
@@ -2697,6 +2780,8 @@ mod tests {
             is_error: None,
 
             images: None,
+            reasoning: None,
+            duration_ms: None,
         });
         let history_one = history(&store, "s-prefix");
         let request_one = build_chat_request(
@@ -2754,6 +2839,8 @@ mod tests {
             is_error: None,
 
             images: None,
+            reasoning: None,
+            duration_ms: None,
         });
         store.append(ContextAppendRequest {
             session_id: "s-prefix".into(),
@@ -2766,6 +2853,8 @@ mod tests {
             is_error: None,
 
             images: None,
+            reasoning: None,
+            duration_ms: None,
         });
         let history_two = history(&store, "s-prefix");
         let request_two = build_chat_request(

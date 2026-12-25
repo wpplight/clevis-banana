@@ -868,6 +868,8 @@ fn plan_adapter_uses_structured_output_and_handles_tool_calls() {
             is_error: None,
 
             images: None,
+            reasoning: None,
+            duration_ms: None,
         }],
         elements: vec![UiElement {
             id: "banana.button".into(),

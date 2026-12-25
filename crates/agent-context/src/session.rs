@@ -23,6 +23,8 @@ pub(crate) struct EntryMetadata {
     pub tool_calls: Option<Vec<ContextToolCall>>,
     pub is_error: Option<bool>,
     pub images: Option<Vec<ContextImage>>,
+    pub reasoning: Option<String>,
+    pub duration_ms: Option<u64>,
 }
 
 impl EntryMetadata {
@@ -34,6 +36,8 @@ impl EntryMetadata {
             tool_calls: request.tool_calls.clone(),
             is_error: request.is_error,
             images: request.images.clone(),
+            reasoning: request.reasoning.clone(),
+            duration_ms: request.duration_ms,
         }
     }
 
@@ -45,6 +49,8 @@ impl EntryMetadata {
             tool_calls: request.tool_calls.clone(),
             is_error: request.is_error,
             images: request.images.clone(),
+            reasoning: request.reasoning.clone(),
+            duration_ms: request.duration_ms,
         }
     }
 }
@@ -173,6 +179,8 @@ impl SessionState {
             tool_call_id: metadata.tool_call_id,
             tool_calls: metadata.tool_calls,
             is_error: metadata.is_error,
+            reasoning: metadata.reasoning,
+            duration_ms: metadata.duration_ms,
         });
 
         let compacted = if policy.should_compact(&self.entries) {
@@ -253,6 +261,8 @@ impl SessionState {
                 tool_call_id: None,
                 tool_calls: None,
                 is_error: None,
+                reasoning: None,
+                duration_ms: None,
 
                 images: None,
             });

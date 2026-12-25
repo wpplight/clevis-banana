@@ -120,12 +120,17 @@ Local magpie real-model end-to-end verification (isolated Clevis host + `/agent/
 
 ## Running in Clevis
 
-Install each `plugin.clevis` plus matching `.so` under `<plugin_dir>/agent/<name>/` (or load the root `bundle.clevis`). The host must also load `/system/nexusdb` and `plugins/common/storage` (providing `/common/storage`) before `agent-context` and `agent-workspace` can persist (and before `agent-model` can persist its egress hash registry when egress is enabled). `/agent/context` uses manifest state schema 3; legacy host-state schemas 1 and 2 are staged through `migrate_state` and moved into `/common/storage`. `/agent/workspace` uses state schema 1 with `concurrency 1`. Grant the declared imports, for example:
+Install each `plugin.clevis` plus matching `.so` under `<plugin_dir>/agent/<name>/` (or load the root `bundle.clevis`). The host must also load `/system/nexusdb` and all `plugins/common/**` providers: `/common/storage` (required by `agent-context`, `agent-workspace` and `/common/registry`), `/common/registry`, and the trusted `/common/clevis-gateway` (required for banana-preset `clevis.discover/describe/invoke`). For local preview or restart stacks, stage the complete set with:
+```bash
+CLEVIS_ROOT=<clevis checkout> ./scripts/stage-preview-plugins.sh <plugin_dir>
+```
+This copies every manifest and links matching release `.so` files, including `common/registry` and `common/clevis-gateway`. `/agent/context` uses manifest state schema 3; legacy host-state schemas 1 and 2 are staged through `migrate_state` and moved into `/common/storage`. `/agent/workspace` uses state schema 1 with `concurrency 1`. Grant the declared imports, for example:
 
 ```bash
 clevis grant agent-context /common/storage --socket <authenticated-control.sock>
 clevis grant agent-workspace /common/storage --socket <authenticated-control.sock>
 clevis grant agent-model /common/storage --socket <authenticated-control.sock> # required only when egress is enabled
+clevis grant registry /common/storage --socket <authenticated-control.sock>
 clevis grant agent-tools /agent/ui --socket <authenticated-control.sock>
 # Required for banana-preset clevis.* tools; load plugins/common/clevis-gateway (included in pinned Clevis main) and grant it.
 clevis grant agent-tools /common/clevis-gateway --socket <authenticated-control.sock>

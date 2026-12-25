@@ -55,6 +55,14 @@ pub struct ContextEntry {
     pub tool_calls: Option<Vec<ContextToolCall>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_error: Option<bool>,
+    /// Provider-reported reasoning/thinking for an assistant step. Stored
+    /// separately from `content` so it never contaminates the answer body or
+    /// provider replay, and survives history restore for the UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+    /// Measured tool execution duration for a tool result entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -75,6 +83,10 @@ pub struct ContextAppendRequest {
     pub tool_calls: Option<Vec<ContextToolCall>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_error: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -102,6 +114,10 @@ pub struct ContextAppendOnceRequest {
     pub tool_calls: Option<Vec<ContextToolCall>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_error: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

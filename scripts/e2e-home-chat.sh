@@ -753,7 +753,14 @@ def warm_overlay_pixels(image, win_w, win_h):
     sy = image.size[1] / win_h
     crop = image.crop((0, int((win_h - 260) * sy), int(320 * sx), image.size[1]))
     count = 0
-    for r, g, b in crop.getdata():
+    crop_w, crop_h = crop.size
+    for index, (r, g, b) in enumerate(crop.getdata()):
+        x = index % crop_w
+        y = index // crop_w
+        # The shell's own bottom-left Settings orb gear glyph is rendered with
+        # a warm emoji font inside this crop; it is not a Banana overlay pixel.
+        if x < int(150 * sx) and y >= crop_h - int(150 * sy):
+            continue
         if r > 185 and g > 150 and r - b >= 10 and g - b >= 5 and b < 253 and r >= g - 4:
             count += 1
     return count

@@ -45,7 +45,9 @@ const MAX_DISPLAY_MESSAGES: usize = 30;
 const MAX_UI_MESSAGES: usize = 30;
 const AGENT_OVERLAY_MESSAGES: usize = 6;
 const MAX_STORED_MESSAGE_BYTES: usize = 4000;
+const MAX_TOOL_RESULT_BYTES: usize = 800;
 const MAX_UI_MESSAGE_BYTES: usize = 2000;
+const LIVE_HISTORY_POLL_INTERVAL: Duration = Duration::from_millis(150);
 const BANANA_SVG: &[u8] = include_bytes!("../../../../assets/banana/banana.svg");
 const BANANA_PNG: &[u8] = include_bytes!("../../../../assets/banana/banana-512.png");
 
@@ -120,10 +122,14 @@ fn ensure_singleton(host: &HostBridge) -> Result<Value, RpcError> {
     Ok(value)
 }
 
-fn fetch_history(host: &HostBridge, session_id: &str) -> Result<Vec<ContextEntry>, RpcError> {
+fn fetch_history_limited(
+    host: &HostBridge,
+    session_id: &str,
+    limit: Option<usize>,
+) -> Result<Vec<ContextEntry>, RpcError> {
     let request = ContextHistoryRequest {
         session_id: session_id.to_string(),
-        limit: None,
+        limit,
     };
     let response: ContextHistoryResponse = call_json(
         host,
@@ -132,6 +138,10 @@ fn fetch_history(host: &HostBridge, session_id: &str) -> Result<Vec<ContextEntry
         &request,
     )?;
     Ok(response.entries)
+}
+
+fn fetch_history(host: &HostBridge, session_id: &str) -> Result<Vec<ContextEntry>, RpcError> {
+    fetch_history_limited(host, session_id, None)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,12 +158,30 @@ struct ChatImageView {
     data_uri: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct ChatToolCallView {
+    id: String,
+    name: String,
+    #[serde(default)]
+    arguments: Value,
+    #[serde(default)]
+    status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    result: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct ChatMessageView {
     role: String,
     text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     images: Vec<ChatImageView>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    reasoning: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tool_calls: Vec<ChatToolCallView>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -196,6 +224,10 @@ struct ChatState {
     draft: String,
     pending_images: Vec<PendingImageView>,
     model_stream: Option<model_ui::ModelStreamView>,
+    /// Local echo of the submitted user message shown until the context
+    /// history has persisted the same user entry.
+    optimistic_user: Option<ChatMessageView>,
+    last_history_poll: Option<Instant>,
 }
 
 impl Default for ChatState {
@@ -212,6 +244,8 @@ impl Default for ChatState {
             draft: String::new(),
             pending_images: Vec::new(),
             model_stream: None,
+            optimistic_user: None,
+            last_history_poll: None,
         }
     }
 }
@@ -488,42 +522,174 @@ fn attach_image_uris(shared: &Shared, messages: &mut [ChatMessageView]) {
 }
 
 fn derive_messages(entries: &[ContextEntry]) -> Vec<ChatMessageView> {
-    let mut messages = Vec::new();
+    let mut messages: Vec<ChatMessageView> = Vec::new();
+    let mut call_index: HashMap<String, (usize, usize)> = HashMap::new();
     for entry in entries {
         match entry.role {
-            ContextRole::User
-                if !entry.content.trim().is_empty()
-                    || entry
-                        .images
-                        .as_ref()
-                        .map(|images| !images.is_empty())
-                        .unwrap_or(false) =>
-            {
-                messages.push(ChatMessageView {
-                    role: "user".into(),
-                    text: truncate_bytes(entry.content.trim(), MAX_STORED_MESSAGE_BYTES),
-                    images: message_images(entry),
-                });
+            ContextRole::User => {
+                let images = message_images(entry);
+                if !entry.content.trim().is_empty() || !images.is_empty() {
+                    messages.push(ChatMessageView {
+                        role: "user".into(),
+                        text: truncate_bytes(entry.content.trim(), MAX_STORED_MESSAGE_BYTES),
+                        images,
+                        reasoning: String::new(),
+                        tool_calls: Vec::new(),
+                    });
+                }
             }
-            ContextRole::Assistant
-                if !entry.content.trim().is_empty()
-                    && entry
-                        .tool_calls
-                        .as_ref()
-                        .map(|calls| calls.is_empty())
-                        .unwrap_or(true) =>
-            {
+            ContextRole::Assistant => {
+                let text = truncate_bytes(entry.content.trim(), MAX_STORED_MESSAGE_BYTES);
+                let reasoning = entry
+                    .reasoning
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(|value| truncate_bytes(value, MAX_STORED_MESSAGE_BYTES))
+                    .unwrap_or_default();
+                let images = message_images(entry);
+                let calls: Vec<ChatToolCallView> = entry
+                    .tool_calls
+                    .as_ref()
+                    .map(|calls| {
+                        calls
+                            .iter()
+                            .map(|call| ChatToolCallView {
+                                id: call.id.clone(),
+                                name: call.name.clone(),
+                                arguments: call.arguments.clone(),
+                                status: "pending".into(),
+                                duration_ms: None,
+                                result: None,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if text.is_empty() && reasoning.is_empty() && calls.is_empty() && images.is_empty()
+                {
+                    continue;
+                }
+                let message_index = messages.len();
+                for (call_position, call) in calls.iter().enumerate() {
+                    if !call.id.is_empty() {
+                        call_index.insert(call.id.clone(), (message_index, call_position));
+                    }
+                }
                 messages.push(ChatMessageView {
                     role: "assistant".into(),
-                    text: truncate_bytes(entry.content.trim(), MAX_STORED_MESSAGE_BYTES),
-                    images: message_images(entry),
+                    text,
+                    images,
+                    reasoning,
+                    tool_calls: calls,
                 });
             }
-            _ => {}
+            ContextRole::Tool => {
+                let status = if entry.is_error == Some(true) {
+                    "error"
+                } else {
+                    "completed"
+                };
+                let result = truncate_bytes(entry.content.trim(), MAX_TOOL_RESULT_BYTES);
+                let call_id = entry.tool_call_id.clone().unwrap_or_default();
+                if let Some((message_index, call_position)) = call_index.get(&call_id).copied() {
+                    if let Some(message) = messages.get_mut(message_index) {
+                        if let Some(call) = message.tool_calls.get_mut(call_position) {
+                            call.status = status.into();
+                            call.duration_ms = entry.duration_ms;
+                            call.result = Some(result);
+                            if call.name.is_empty() {
+                                call.name = entry.name.clone().unwrap_or_else(|| "tool".into());
+                            }
+                        }
+                    }
+                } else {
+                    // Orphan tool results (for example after history truncation)
+                    // stay visible as a standalone tool card instead of being
+                    // treated as plain assistant text or dropped.
+                    messages.push(ChatMessageView {
+                        role: "tool".into(),
+                        text: String::new(),
+                        images: Vec::new(),
+                        reasoning: String::new(),
+                        tool_calls: vec![ChatToolCallView {
+                            id: call_id,
+                            name: entry.name.clone().unwrap_or_else(|| "tool".into()),
+                            arguments: Value::Null,
+                            status: status.into(),
+                            duration_ms: entry.duration_ms,
+                            result: Some(result),
+                        }],
+                    });
+                }
+            }
+            ContextRole::System => {}
         }
     }
     let skip = messages.len().saturating_sub(MAX_DISPLAY_MESSAGES);
     messages.into_iter().skip(skip).collect()
+}
+
+fn optimistic_matches_committed(
+    messages: &[ChatMessageView],
+    optimistic: &ChatMessageView,
+) -> bool {
+    messages.iter().rev().take(3).any(|message| {
+        message.role == optimistic.role
+            && message.text == optimistic.text
+            && message.images.len() == optimistic.images.len()
+            && message
+                .images
+                .iter()
+                .zip(optimistic.images.iter())
+                .all(|(left, right)| left.key == right.key)
+    })
+}
+
+fn apply_live_messages(chat: &mut ChatState, mut derived: Vec<ChatMessageView>) {
+    if let Some(optimistic) = chat.optimistic_user.as_ref() {
+        if optimistic_matches_committed(&derived, optimistic) {
+            chat.optimistic_user = None;
+        } else {
+            derived.push(optimistic.clone());
+        }
+    }
+    chat.messages = derived;
+}
+
+fn poll_live_history(shared: &Shared) {
+    let now = Instant::now();
+    let due: Vec<String> = {
+        let mut ui = shared.lock_ui();
+        let mut due = Vec::new();
+        for (session_id, chat) in ui.chats.iter_mut() {
+            if !matches!(chat.status.as_str(), "running" | "stopping") {
+                continue;
+            }
+            if let Some(last) = chat.last_history_poll {
+                if now.duration_since(last) < LIVE_HISTORY_POLL_INTERVAL {
+                    continue;
+                }
+            }
+            chat.last_history_poll = Some(now);
+            due.push(session_id.clone());
+        }
+        due
+    };
+    for session_id in due {
+        let Ok(entries) = fetch_history_limited(&shared.host, &session_id, Some(60)) else {
+            continue;
+        };
+        let mut derived = derive_messages(&entries);
+        attach_image_uris(shared, &mut derived);
+        let mut ui = shared.lock_ui();
+        let Some(chat) = ui.chats.get_mut(&session_id) else {
+            continue;
+        };
+        if !matches!(chat.status.as_str(), "running" | "stopping") {
+            continue;
+        }
+        apply_live_messages(chat, derived);
+    }
 }
 
 fn pending_from_entries(entries: &[ContextEntry]) -> Vec<ChatPendingView> {
@@ -724,7 +890,7 @@ fn ensure_chat_initialized(shared: &Shared, session_id: &str) -> Result<(), RpcE
         .messages
         .iter()
         .rev()
-        .find(|message| message.role == "assistant")
+        .find(|message| message.role == "assistant" && !message.text.trim().is_empty())
         .map(|message| message.text.clone());
     chat.initialized = true;
     Ok(())
@@ -913,7 +1079,9 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
                             .messages
                             .iter()
                             .rev()
-                            .find(|message| message.role == "assistant")
+                            .find(|message| {
+                                message.role == "assistant" && !message.text.trim().is_empty()
+                            })
                             .map(|message| message.text.clone());
                     }
                     chat.initialized = true;
@@ -931,6 +1099,8 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
                     }
                 }
             }
+            chat.optimistic_user = None;
+            chat.last_history_poll = None;
             chat.status = status;
             chat.last_run_ms = Some(elapsed_ms);
             chat.error = response.error.map(error_view);
@@ -955,6 +1125,7 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
             if final_stream.is_some() {
                 chat.model_stream = final_stream;
             }
+            chat.last_history_poll = None;
             if let Ok(entries) = history_result {
                 let mut messages = derive_messages(&entries);
                 attach_image_uris(shared, &mut messages);
@@ -965,8 +1136,15 @@ fn process_chat_job(shared: &Shared, job: ChatJob) {
                     .messages
                     .iter()
                     .rev()
-                    .find(|message| message.role == "assistant")
+                    .find(|message| message.role == "assistant" && !message.text.trim().is_empty())
                     .map(|message| message.text.clone());
+                chat.optimistic_user = None;
+            } else if let Some(optimistic) = chat.optimistic_user.take() {
+                // Clean up the local echo placeholder when the failed run never
+                // persisted a matching user message and history is unavailable.
+                if chat.messages.last() == Some(&optimistic) {
+                    chat.messages.pop();
+                }
             }
         }
     }
@@ -1241,6 +1419,7 @@ fn run_worker(shared: Arc<Shared>, instance_token: String) {
     while !shared.stop.load(Ordering::Acquire) {
         let now = Instant::now();
         model_ui::poll_streams(&shared);
+        poll_live_history(&shared);
         if !shared.lock_ui().initialized {
             if now >= next_init_retry {
                 match initialize_ui(&shared) {
@@ -1719,6 +1898,25 @@ fn handle_ui_action(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, RpcError
                     height: image.height,
                 })
                 .collect();
+            // Local echo: show the user's message (and its image thumbnails)
+            // immediately instead of waiting for the synchronous runtime run to
+            // finish and rewrite chat.messages from /agent/context history.
+            let optimistic = ChatMessageView {
+                role: "user".into(),
+                text: truncate_bytes(&text, MAX_STORED_MESSAGE_BYTES),
+                images: pending_images
+                    .iter()
+                    .map(|image| ChatImageView {
+                        key: image.key.clone(),
+                        mime: image.mime.clone(),
+                        width: image.width,
+                        height: image.height,
+                        data_uri: Some(image.data_uri.clone()),
+                    })
+                    .collect(),
+                reasoning: String::new(),
+                tool_calls: Vec::new(),
+            };
             {
                 let mut ui = shared.lock_ui();
                 let chat = ui.chats.entry(target.clone()).or_default();
@@ -1729,12 +1927,29 @@ fn handle_ui_action(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, RpcError
                 chat.input_clear_toggle = !chat.input_clear_toggle;
                 chat.draft.clear();
                 chat.pending_images.clear();
+                chat.messages.push(optimistic.clone());
+                chat.optimistic_user = Some(optimistic.clone());
+                chat.last_history_poll = None;
             }
-            shared.queue_job(ChatJob::Submit {
-                session_id: target,
+            if let Err(error) = shared.queue_job(ChatJob::Submit {
+                session_id: target.clone(),
                 goal: text,
                 images: context_images,
-            })?;
+            }) {
+                let mut ui = shared.lock_ui();
+                let chat = ui.chats.entry(target).or_default();
+                chat.status = "error".into();
+                chat.error = Some(ChatErrorView {
+                    code: error.code.clone(),
+                    message: error.message.clone(),
+                    tool: None,
+                });
+                chat.optimistic_user = None;
+                if chat.messages.last() == Some(&optimistic) {
+                    chat.messages.pop();
+                }
+                return Err(error);
+            }
             json!({"submitted": true})
         }
         (_, "chat.confirm") | (_, "agent.confirm") => {
@@ -1754,6 +1969,7 @@ fn handle_ui_action(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, RpcError
                 }
                 chat.status = "running".into();
                 chat.error = None;
+                chat.last_history_poll = None;
             }
             shared.queue_job(ChatJob::Confirm { session_id: target })?;
             json!({"confirming": true})
@@ -1775,6 +1991,7 @@ fn handle_ui_action(shared: &Shared, payload: &[u8]) -> Result<Vec<u8>, RpcError
                 }
                 chat.status = "running".into();
                 chat.error = None;
+                chat.last_history_poll = None;
             }
             shared.queue_job(ChatJob::Cancel { session_id: target })?;
             json!({"cancelling": true})
@@ -2117,6 +2334,8 @@ mod tests {
             tool_call_id: None,
             tool_calls: None,
             is_error: None,
+            reasoning: None,
+            duration_ms: None,
             images: None,
         }
     }
@@ -2148,11 +2367,15 @@ mod tests {
                         role: "user".into(),
                         text: "hello super banana".into(),
                         images: Vec::new(),
+                        reasoning: String::new(),
+                        tool_calls: Vec::new(),
                     },
                     ChatMessageView {
                         role: "assistant".into(),
                         text: "mock: completed".into(),
                         images: Vec::new(),
+                        reasoning: String::new(),
+                        tool_calls: Vec::new(),
                     },
                 ],
                 status: "completed".into(),
@@ -2168,6 +2391,8 @@ mod tests {
                     role: "user".into(),
                     text: "hello normal".into(),
                     images: Vec::new(),
+                    reasoning: String::new(),
+                    tool_calls: Vec::new(),
                 }],
                 status: "ready".into(),
                 ..ChatState::default()
@@ -2653,11 +2878,12 @@ mod tests {
     }
 
     #[test]
-    fn history_derivation_filters_tools_and_detects_pending_calls() {
+    fn history_derivation_keeps_reasoning_and_tool_trajectory_and_detects_pending_calls() {
         let mut user = entry(ContextRole::User, "hello");
         user.sequence = 1;
         let mut assistant_calls = entry(ContextRole::Assistant, "");
         assistant_calls.sequence = 2;
+        assistant_calls.reasoning = Some("think before calling tools".into());
         assistant_calls.tool_calls = Some(vec![
             ContextToolCall {
                 id: "call_1".into(),
@@ -2674,16 +2900,26 @@ mod tests {
         tool.sequence = 3;
         tool.tool_call_id = Some("call_1".into());
         tool.name = Some("list".into());
+        tool.duration_ms = Some(42);
         let entries = vec![user.clone(), assistant_calls.clone(), tool.clone()];
         let messages = derive_messages(&entries);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, "user");
+        assert_eq!(messages[0].text, "hello");
+        assert_eq!(messages[1].role, "assistant");
+        assert_eq!(messages[1].text, "");
+        assert_eq!(messages[1].reasoning, "think before calling tools");
+        assert_eq!(messages[1].tool_calls.len(), 2);
+        assert_eq!(messages[1].tool_calls[0].name, "list");
+        assert_eq!(messages[1].tool_calls[0].status, "completed");
+        assert_eq!(messages[1].tool_calls[0].duration_ms, Some(42));
         assert_eq!(
-            messages,
-            vec![ChatMessageView {
-                role: "user".into(),
-                text: "hello".into(),
-                images: Vec::new(),
-            }]
+            messages[1].tool_calls[0].result.as_deref(),
+            Some("{\"ok\":true}")
         );
+        assert_eq!(messages[1].tool_calls[1].name, "type");
+        assert_eq!(messages[1].tool_calls[1].status, "pending");
+        assert!(messages[1].tool_calls[1].result.is_none());
         let pending = pending_from_entries(&entries);
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].id, "call_2");
@@ -2691,27 +2927,75 @@ mod tests {
 
         let mut final_assistant = entry(ContextRole::Assistant, "done");
         final_assistant.sequence = 4;
+        final_assistant.reasoning = Some("final reasoning".into());
         let messages = derive_messages(&[user, assistant_calls, tool, final_assistant]);
-        assert_eq!(
-            messages,
-            vec![
-                ChatMessageView {
-                    role: "user".into(),
-                    text: "hello".into(),
-                    images: Vec::new(),
-                },
-                ChatMessageView {
-                    role: "assistant".into(),
-                    text: "done".into(),
-                    images: Vec::new(),
-                }
-            ]
-        );
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[2].role, "assistant");
+        assert_eq!(messages[2].text, "done");
+        assert_eq!(messages[2].reasoning, "final reasoning");
+        assert!(messages[2].tool_calls.is_empty());
+
+        // Orphan tool results are surfaced as a tool card, never swallowed.
+        let mut orphan = entry(ContextRole::Tool, "{\"ok\":false}");
+        orphan.tool_call_id = Some("missing_call".into());
+        orphan.name = Some("click".into());
+        orphan.is_error = Some(true);
+        orphan.duration_ms = Some(7);
+        let orphan_messages = derive_messages(&[orphan]);
+        assert_eq!(orphan_messages.len(), 1);
+        assert_eq!(orphan_messages[0].role, "tool");
+        assert_eq!(orphan_messages[0].tool_calls.len(), 1);
+        assert_eq!(orphan_messages[0].tool_calls[0].name, "click");
+        assert_eq!(orphan_messages[0].tool_calls[0].status, "error");
+        assert_eq!(orphan_messages[0].tool_calls[0].duration_ms, Some(7));
+
         let mut all_done = entries.clone();
         let mut second_tool = entry(ContextRole::Tool, "{\"ok\":true}");
         second_tool.tool_call_id = Some("call_2".into());
         all_done.push(second_tool);
         assert!(pending_from_entries(&all_done).is_empty());
+    }
+
+    #[test]
+    fn optimistic_user_message_dedupes_against_live_context_history() {
+        let optimistic = ChatMessageView {
+            role: "user".into(),
+            text: "hello now".into(),
+            images: vec![ChatImageView {
+                key: "img-1.png".into(),
+                mime: "image/png".into(),
+                width: Some(64),
+                height: Some(32),
+                data_uri: Some(clevis_ui::png_data_uri(BANANA_PNG)),
+            }],
+            reasoning: String::new(),
+            tool_calls: Vec::new(),
+        };
+        let mut chat = ChatState {
+            status: "running".into(),
+            messages: vec![optimistic.clone()],
+            optimistic_user: Some(optimistic.clone()),
+            ..ChatState::default()
+        };
+        apply_live_messages(&mut chat, Vec::new());
+        assert_eq!(chat.messages, vec![optimistic.clone()]);
+        assert_eq!(chat.optimistic_user, Some(optimistic.clone()));
+        let committed = vec![ChatMessageView {
+            role: "user".into(),
+            text: "hello now".into(),
+            images: vec![ChatImageView {
+                key: "img-1.png".into(),
+                mime: "image/png".into(),
+                width: Some(64),
+                height: Some(32),
+                data_uri: None,
+            }],
+            reasoning: String::new(),
+            tool_calls: Vec::new(),
+        }];
+        apply_live_messages(&mut chat, committed.clone());
+        assert_eq!(chat.messages, committed);
+        assert!(chat.optimistic_user.is_none());
     }
 
     #[test]
@@ -2745,6 +3029,8 @@ mod tests {
             role: "user".into(),
             text: "hello".into(),
             images: Vec::new(),
+            reasoning: String::new(),
+            tool_calls: Vec::new(),
         });
         let banana = chat_status_json("banana-singleton", &chat);
         assert_eq!(banana["session_id"], "banana-singleton");
@@ -2900,6 +3186,8 @@ mod tests {
                 height: Some(32),
                 data_uri: Some(data_uri),
             }],
+            reasoning: String::new(),
+            tool_calls: Vec::new(),
         });
         let chat = build_chat_contribution(&ui, None);
         clevis_ui::validate_contribution(&chat).unwrap();
@@ -3223,5 +3511,152 @@ mod tests {
         assert!(messages[0].images[0].data_uri.is_none());
         let wire = serde_json::to_string(&messages).unwrap();
         assert!(!wire.contains("base64"));
+    }
+
+    #[test]
+    fn in_flight_and_history_show_working_reasoning_and_tool_cards() {
+        let mut ui = sample_ui();
+        {
+            let chat = ui.chats.get_mut("ws-demo-s1").unwrap();
+            chat.status = "running".into();
+            let optimistic = ChatMessageView {
+                role: "user".into(),
+                text: "run list".into(),
+                images: Vec::new(),
+                reasoning: String::new(),
+                tool_calls: Vec::new(),
+            };
+            chat.messages.push(optimistic.clone());
+            chat.optimistic_user = Some(optimistic);
+            chat.model_stream = Some(model_ui::ModelStreamView {
+                phase: "streaming".into(),
+                reasoning: "checking the visible controls".into(),
+                text: "partial answer".into(),
+                tool_calls: vec![model_ui::ModelStreamToolCall {
+                    index: 0,
+                    id: Some("call_1".into()),
+                    name: "list".into(),
+                    arguments: "{}".into(),
+                }],
+                ..model_ui::ModelStreamView::default()
+            });
+        }
+        let running = build_chat_contribution(&ui, None);
+        clevis_ui::validate_contribution(&running).unwrap();
+        assert!(find_node(&running, "banana.chat.working").is_some());
+        assert!(find_node(&running, "banana.chat.working.spinner").is_some());
+        let UiNode::Text { text, .. } = find_node(&running, "banana.chat.working.text").unwrap()
+        else {
+            panic!("working text");
+        };
+        assert_eq!(text, "Working…");
+        assert!(matches!(
+            find_node(&running, "banana.chat.message.2").unwrap(),
+            UiNode::Card { .. }
+        ));
+        let UiNode::Markdown {
+            text, reasoning, ..
+        } = find_node(&running, "banana.chat.streaming.markdown").unwrap()
+        else {
+            panic!("streaming markdown");
+        };
+        assert_eq!(text, "partial answer");
+        assert_eq!(reasoning.as_deref(), Some("checking the visible controls"));
+        let UiNode::ToolCallCard { name, status, .. } =
+            find_node(&running, "banana.chat.streaming.tool.0").unwrap()
+        else {
+            panic!("streaming tool card");
+        };
+        assert_eq!(name, "list");
+        assert_eq!(*status, clevis_ui::UiToolStatus::Running);
+
+        {
+            let chat = ui.chats.get_mut("ws-demo-s1").unwrap();
+            chat.status = "completed".into();
+            chat.model_stream = None;
+            chat.optimistic_user = None;
+            chat.messages = vec![
+                ChatMessageView {
+                    role: "user".into(),
+                    text: "run list".into(),
+                    images: Vec::new(),
+                    reasoning: String::new(),
+                    tool_calls: Vec::new(),
+                },
+                ChatMessageView {
+                    role: "assistant".into(),
+                    text: "Done answer".into(),
+                    images: Vec::new(),
+                    reasoning: "history thinking".into(),
+                    tool_calls: vec![ChatToolCallView {
+                        id: "call_1".into(),
+                        name: "list".into(),
+                        arguments: json!({}),
+                        status: "completed".into(),
+                        duration_ms: Some(35),
+                        result: Some("{\"ok\":true,\"count\":3}".into()),
+                    }],
+                },
+            ];
+        }
+        let done = build_chat_contribution(&ui, None);
+        clevis_ui::validate_contribution(&done).unwrap();
+        assert!(find_node(&done, "banana.chat.working").is_none());
+        assert!(find_node(&done, "banana.chat.streaming").is_none());
+        assert!(matches!(
+            find_node(&done, "banana.chat.message.2").unwrap(),
+            UiNode::Pane {
+                padding: Some(12),
+                ..
+            }
+        ));
+        let UiNode::Markdown {
+            text, reasoning, ..
+        } = find_node(&done, "banana.chat.message.2.markdown").unwrap()
+        else {
+            panic!("history markdown");
+        };
+        assert_eq!(text, "Done answer");
+        assert_eq!(reasoning.as_deref(), Some("history thinking"));
+        let UiNode::ToolCallCard {
+            name,
+            summary,
+            status,
+            duration_ms,
+            detail,
+            ..
+        } = find_node(&done, "banana.chat.message.2.tool.0").unwrap()
+        else {
+            panic!("history tool card");
+        };
+        assert_eq!(name, "list");
+        assert_eq!(summary, "no arguments");
+        assert_eq!(*status, clevis_ui::UiToolStatus::Success);
+        assert_eq!(*duration_ms, Some(35));
+        assert!(detail.as_deref().unwrap().contains("ok"));
+    }
+
+    #[test]
+    fn many_long_messages_with_reasoning_stay_within_contribution_budget() {
+        let mut ui = sample_ui();
+        let chat = ui.chats.get_mut("ws-demo-s1").unwrap();
+        chat.messages = (0..30)
+            .map(|index| ChatMessageView {
+                role: "assistant".into(),
+                text: format!("answer {index} {}", "答".repeat(1500)),
+                images: Vec::new(),
+                reasoning: format!("thinking {index} {}", "思".repeat(1500)),
+                tool_calls: vec![ChatToolCallView {
+                    id: format!("call_{index}"),
+                    name: "list".into(),
+                    arguments: json!({"target": "banana.input", "note": "参".repeat(200)}),
+                    status: "completed".into(),
+                    duration_ms: Some(12),
+                    result: Some("结".repeat(600)),
+                }],
+            })
+            .collect();
+        let chat = build_chat_contribution(&ui, None);
+        clevis_ui::validate_contribution(&chat).unwrap();
     }
 }

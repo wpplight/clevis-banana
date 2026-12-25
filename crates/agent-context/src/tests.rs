@@ -130,6 +130,8 @@ fn append(
             is_error: None,
 
             images: None,
+            reasoning: None,
+            duration_ms: None,
         })
         .unwrap()
 }
@@ -167,6 +169,8 @@ fn append_once(
             is_error: None,
 
             images: None,
+            reasoning: None,
+            duration_ms: None,
         })
         .unwrap()
 }
@@ -306,6 +310,8 @@ fn append_once_deduplicates_across_reload_and_rejects_conflicts() {
         is_error: None,
 
         images: None,
+        reasoning: None,
+        duration_ms: None,
     });
     assert!(matches!(
         conflict,
@@ -323,6 +329,8 @@ fn append_once_deduplicates_across_reload_and_rejects_conflicts() {
         is_error: None,
 
         images: None,
+        reasoning: None,
+        duration_ms: None,
     });
     assert!(matches!(
         conflict_role,
@@ -617,6 +625,8 @@ fn imports_legacy_and_v2_snapshots_idempotently_and_rejects_conflicts() {
         is_error: None,
 
         images: None,
+        reasoning: None,
+        duration_ms: None,
     });
     let snapshot = serde_json::to_vec(&source.snapshot()).unwrap();
     let target = PersistentContext::with_default_policy(MockStorage::default());
@@ -736,6 +746,8 @@ fn rejects_corrupt_and_unsupported_session_records() {
             is_error: None,
 
             images: None,
+            reasoning: None,
+            duration_ms: None,
         }),
         Err(ContextError::CorruptState(_))
     ));
@@ -844,6 +856,8 @@ fn reports_storage_failures_without_partial_writes() {
             is_error: None,
 
             images: None,
+            reasoning: None,
+            duration_ms: None,
         }),
         Err(ContextError::Storage(_))
     ));
@@ -902,6 +916,8 @@ fn validates_requests_and_policies() {
             is_error: None,
 
             images: None,
+            reasoning: None,
+            duration_ms: None,
         }),
         Err(ContextError::InvalidRequest(_))
     ));
@@ -931,6 +947,8 @@ fn validates_requests_and_policies() {
             is_error: None,
 
             images: None,
+            reasoning: None,
+            duration_ms: None,
         }),
         Err(ContextError::InvalidRequest(_))
     ));
@@ -950,6 +968,8 @@ fn snapshot_restore_round_trips_and_migrates_legacy_value() {
         is_error: None,
 
         images: None,
+        reasoning: None,
+        duration_ms: None,
     });
     store.append(ContextAppendRequest {
         session_id: "s1".into(),
@@ -962,6 +982,8 @@ fn snapshot_restore_round_trips_and_migrates_legacy_value() {
         is_error: None,
 
         images: None,
+        reasoning: None,
+        duration_ms: None,
     });
     store.append(ContextAppendRequest {
         session_id: "s2".into(),
@@ -974,6 +996,8 @@ fn snapshot_restore_round_trips_and_migrates_legacy_value() {
         is_error: None,
 
         images: None,
+        reasoning: None,
+        duration_ms: None,
     });
     let snapshot = store.snapshot();
     assert_eq!(snapshot["format_version"], 2);
@@ -1032,6 +1056,8 @@ fn concurrent_appends_are_serialized_and_persisted() {
                         is_error: None,
 
                         images: None,
+                        reasoning: None,
+                        duration_ms: None,
                     })
                     .unwrap();
                 assert!(response.sequence >= 1);
@@ -1072,6 +1098,8 @@ fn concurrent_append_once_is_idempotent() {
                     is_error: None,
 
                     images: None,
+                    reasoning: None,
+                    duration_ms: None,
                 })
                 .unwrap()
         }));
@@ -1106,6 +1134,8 @@ fn small_sessions_keep_default_store_behavior() {
         is_error: None,
 
         images: None,
+        reasoning: None,
+        duration_ms: None,
     });
     store.append(ContextAppendRequest {
         session_id: "s1".into(),
@@ -1118,6 +1148,8 @@ fn small_sessions_keep_default_store_behavior() {
         is_error: None,
 
         images: None,
+        reasoning: None,
+        duration_ms: None,
     });
     let limited = store.history(ContextHistoryRequest {
         session_id: "s1".into(),
@@ -1158,6 +1190,8 @@ fn entry_metadata_round_trips_through_storage_and_compaction() {
             is_error: None,
 
             images: None,
+            reasoning: Some("plan the click".into()),
+            duration_ms: None,
         })
         .unwrap();
     context
@@ -1173,6 +1207,8 @@ fn entry_metadata_round_trips_through_storage_and_compaction() {
             is_error: Some(false),
 
             images: None,
+            reasoning: None,
+            duration_ms: Some(123),
         })
         .unwrap();
 
@@ -1190,12 +1226,16 @@ fn entry_metadata_round_trips_through_storage_and_compaction() {
     assert_eq!(tool_calls[0].name, "click");
     assert_eq!(tool_calls[0].arguments["target"], "banana.button");
     assert_eq!(assistant.is_error, None);
+    assert_eq!(assistant.reasoning.as_deref(), Some("plan the click"));
+    assert_eq!(assistant.duration_ms, None);
     let tool = &restored.entries[1];
     assert_eq!(tool.preset, Some(AgentPreset::Banana));
     assert_eq!(tool.name.as_deref(), Some("click"));
     assert_eq!(tool.tool_call_id.as_deref(), Some("call_1"));
     assert_eq!(tool.tool_calls, None);
     assert_eq!(tool.is_error, Some(false));
+    assert_eq!(tool.reasoning, None);
+    assert_eq!(tool.duration_ms, Some(123));
 
     // Compaction may cover older entries, but retained entries keep their metadata.
     append(&reloaded, "s1", ContextRole::User, "later message 3");
@@ -1211,6 +1251,8 @@ fn entry_metadata_round_trips_through_storage_and_compaction() {
             is_error: Some(true),
 
             images: None,
+            reasoning: None,
+            duration_ms: None,
         })
         .unwrap();
     append(&reloaded, "s1", ContextRole::User, "later message 5");
@@ -1221,6 +1263,9 @@ fn entry_metadata_round_trips_through_storage_and_compaction() {
     assert_eq!(summary_entry.sequence, 3);
     assert_eq!(summary_entry.preset, None);
     assert_eq!(summary_entry.tool_calls, None);
+    assert_eq!(summary_entry.reasoning, None);
+    assert_eq!(summary_entry.duration_ms, None);
+    assert!(!summary_entry.content.contains("plan the click"));
     let retained = &compacted.entries[1];
     assert_eq!(retained.sequence, 4);
     assert_eq!(retained.content, "later message 4");
@@ -1249,6 +1294,8 @@ fn context_store_preserves_metadata_across_snapshot_restore() {
         is_error: None,
 
         images: None,
+        reasoning: None,
+        duration_ms: None,
     });
     let restored = ContextStore::restore(store.snapshot()).unwrap();
     let entries = restored

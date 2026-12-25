@@ -99,6 +99,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import io
 import urllib.error
@@ -975,61 +976,241 @@ try:
 
     goal = (
         "You must call the list tool exactly once to inspect the visible Clevis UI elements, "
-        "then answer in one short sentence stating how many elements it returned and naming one "
-        "element id. Do not call any other tool."
+        "then answer in at least six short sentences (about 120 words): state how many elements "
+        "it returned, name three element ids, and summarize what you saw. Do not call any other tool."
     )
+    submit_t0 = time.time()
     submit = bridge_action("banana.home", "banana.input", "chat.send", goal, True)
     assert submit["result"] == {"submitted": True}, submit
+
+    echo_ms = None
+    echo_surface = None
+    echo_deadline = time.time() + 5
+    while time.time() < echo_deadline:
+        sync = sync_bridge()
+        surface = require_surface(sync, "banana.home")
+        if (
+            find_node(surface, "banana.chat.working") is not None
+            and goal in payload_text(surface)
+            and any(
+                node.get("type") == "card"
+                and str(node.get("id", "")).startswith("banana.chat.message.")
+                and goal in json.dumps(node, ensure_ascii=False)
+                for node in walk_nodes(surface["contribution"]["root"])
+            )
+        ):
+            echo_ms = round((time.time() - submit_t0) * 1000)
+            echo_surface = surface
+            break
+        time.sleep(0.02)
+    assert (
+        echo_surface is not None and echo_ms is not None and echo_ms < 1500
+    ), f"optimistic user echo + Working missing or slow: {echo_ms}"
+    save_json(
+        "stream-echo-timing.json",
+        {"echo_visible_ms": echo_ms, "goal": goal},
+    )
+    print(f"optimistic echo + Working visible in {echo_ms}ms")
 
     deadline = time.time() + 150
     last_status = None
     final_status = None
-    while time.time() < deadline:
-        current = banana_status()
-        last_status = current
-        chat = current.get("chat", {})
-        status = chat.get("status")
-        if status in ("error", "denied", "timeout", "max_steps", "cancelled"):
-            raise AssertionError(
-                "real model run failed: "
-                + json.dumps(
-                    {"status": status, "error": chat.get("error")}, ensure_ascii=False
-                )
-            )
-        messages = chat.get("messages") or []
-        tool_calls = [
-            call
-            for message in messages
-            for call in (message.get("tool_calls") or [])
-        ]
-        if (
-            status == "completed"
-            and chat.get("error") is None
-            and chat.get("pending_confirmation") == []
-        ):
-            entries_now = history()["entries"]
-            has_tool_success = any(
-                entry.get("role") == "tool"
-                and entry.get("is_error") is False
-                and entry.get("name") == "list"
-                for entry in entries_now
-            )
-            assistant_finals = [
-                entry
-                for entry in entries_now
-                if entry.get("role") == "assistant"
-                and (entry.get("content") or "").strip()
-                and not entry.get("tool_calls")
-            ]
-            if has_tool_success and assistant_finals:
-                final_status = current
+    stream_frames = []
+    stream_frame_sig = None
+    inflight_tool_frame = None
+    streaming_shot_state = {}
+    streaming_shot_thread = None
+
+    def capture_streaming_screenshot(target_seq, frame_snapshot):
+        sync_deadline = time.time() + 2
+        while time.time() < sync_deadline:
+            try:
+                elements = r_gpui_elements()
+            except AssertionError:
                 break
-        time.sleep(0.2)
+            if any(
+                element.get("surface_id") == "banana.home"
+                and int(element.get("seq") or 0) >= target_seq
+                for element in elements.get("elements", [])
+            ):
+                break
+            time.sleep(0.03)
+        time.sleep(0.1)
+        live_path = os.path.join(OUT_DIR, "magpie-streaming-live.png")
+        shot = call("/ui/render/r-gpui", "screenshot", {"out": live_path})
+        if shot.get("ok") is True:
+            streaming_shot_state["path"] = live_path
+            save_json("stream-frame-live.json", frame_snapshot)
+
+    last_surface_snapshot = None
+    while time.time() < deadline:
+        # Poll the bridge surface only while streaming so frames are sampled
+        # tightly; fetch full plugin status only after a terminal status text
+        # appears on the surface.
+        sync = sync_bridge()
+        surface = require_surface(sync, "banana.home")
+        last_surface_snapshot = surface
+        nodes = list(walk_nodes(surface["contribution"]["root"]))
+        by_id = {node.get("id"): node for node in nodes}
+        status_text = (by_id.get("banana.chat.status_text") or {}).get("text") or ""
+        working = by_id.get("banana.chat.working") is not None
+        terminal = status_text.startswith(("Completed", "Worked for")) or status_text in (
+            "Error",
+            "Denied",
+            "Stopped",
+            "Timed out",
+            "Step limit",
+            "Needs approval",
+        )
+        streaming_md = by_id.get("banana.chat.streaming.markdown") or {}
+        tool_cards = [
+            {
+                "id": node.get("id"),
+                "name": node.get("name"),
+                "summary": node.get("summary"),
+                "status": node.get("status"),
+                "duration_ms": node.get("duration_ms"),
+                "detail": (node.get("detail") or "")[:120],
+            }
+            for node in nodes
+            if node.get("type") == "tool_call_card"
+        ]
+        stream_reasoning = streaming_md.get("reasoning") or ""
+        stream_text = streaming_md.get("text") or ""
+        frame_status = "running" if working else status_text
+        frame = {
+            "t_ms": round((time.time() - submit_t0) * 1000),
+            "chat_status": frame_status,
+            "bridge_seq": surface.get("seq"),
+            "working": working,
+            "streaming_reasoning_len": len(stream_reasoning),
+            "streaming_text_len": len(stream_text),
+            "streaming_reasoning": stream_reasoning[:160],
+            "streaming_text": stream_text[:160],
+            "tool_cards": tool_cards,
+        }
+        signature = (
+            frame["bridge_seq"],
+            frame["chat_status"],
+            frame["streaming_reasoning_len"],
+            frame["streaming_text_len"],
+            frame["working"],
+            tuple(
+                (card["name"], card["status"], card["duration_ms"], bool(card["detail"]))
+                for card in tool_cards
+            ),
+        )
+        if signature != stream_frame_sig:
+            stream_frame_sig = signature
+            stream_frames.append(frame)
+            if (
+                working
+                and inflight_tool_frame is None
+                and any(
+                    card["name"] == "list"
+                    and card["status"] == "success"
+                    and card["detail"]
+                    for card in tool_cards
+                )
+            ):
+                inflight_tool_frame = frame
+            if (
+                streaming_shot_thread is None
+                and working
+                and len(stream_reasoning) > 0
+                and len(stream_text) > 0
+            ):
+                streaming_shot_thread = threading.Thread(
+                    target=capture_streaming_screenshot,
+                    args=(int(surface.get("seq") or 0), frame),
+                    daemon=True,
+                )
+                streaming_shot_thread.start()
+        if terminal and not working:
+            current = banana_status()
+            last_status = current
+            chat = current.get("chat", {})
+            status = chat.get("status")
+            if status in ("error", "denied", "timeout", "max_steps", "cancelled"):
+                raise AssertionError(
+                    "real model run failed: "
+                    + json.dumps(
+                        {"status": status, "error": chat.get("error")}, ensure_ascii=False
+                    )
+                )
+            if (
+                status == "completed"
+                and chat.get("error") is None
+                and chat.get("pending_confirmation") == []
+            ):
+                entries_now = history()["entries"]
+                has_tool_success = any(
+                    entry.get("role") == "tool"
+                    and entry.get("is_error") is False
+                    and entry.get("name") == "list"
+                    for entry in entries_now
+                )
+                assistant_finals = [
+                    entry
+                    for entry in entries_now
+                    if entry.get("role") == "assistant"
+                    and (entry.get("content") or "").strip()
+                    and not entry.get("tool_calls")
+                ]
+                if has_tool_success and assistant_finals:
+                    final_status = current
+                    break
+            time.sleep(0.05)
+        else:
+            time.sleep(0.01)
     if final_status is None:
         raise AssertionError(
             "timed out waiting for real model tool loop; last chat="
-            + json.dumps(last_status.get("chat", {}) if last_status else None, ensure_ascii=False)[:2500]
+            + json.dumps(last_status.get("chat", {}) if last_status else None, ensure_ascii=False)[:1500]
+            + "; last surface="
+            + (payload_text(last_surface_snapshot)[:800] if last_surface_snapshot else "none")
         )
+    if streaming_shot_thread is not None:
+        streaming_shot_thread.join(timeout=5)
+    streaming_shot = streaming_shot_state.get("path")
+    save_json("stream-frames.json", stream_frames)
+    reasoning_lengths = sorted(
+        {frame["streaming_reasoning_len"] for frame in stream_frames if frame["streaming_reasoning_len"] > 0}
+    )
+    text_lengths = sorted(
+        {frame["streaming_text_len"] for frame in stream_frames if frame["streaming_text_len"] > 0}
+    )
+    assert len(reasoning_lengths) >= 2 and reasoning_lengths[-1] > reasoning_lengths[0], (
+        "real model streaming reasoning frames did not grow",
+        reasoning_lengths,
+    )
+    assert len(text_lengths) >= 2 and text_lengths[-1] > text_lengths[0], (
+        "real model streaming text frames did not grow",
+        text_lengths,
+    )
+    assert any(frame["streaming_reasoning_len"] > 0 for frame in stream_frames)
+    assert any(frame["streaming_text_len"] > 0 for frame in stream_frames)
+    assert inflight_tool_frame is not None, "in-flight tool call trajectory missing while running"
+    save_json(
+        "stream-evidence.json",
+        {
+            "echo_visible_ms": echo_ms,
+            "frame_count": len(stream_frames),
+            "reasoning_lengths": reasoning_lengths,
+            "text_lengths": text_lengths,
+            "inflight_tool_frame": inflight_tool_frame,
+            "live_screenshot": streaming_shot,
+            "frames": stream_frames,
+        },
+    )
+    print(
+        "real stream frames:",
+        len(stream_frames),
+        "reasoning lengths",
+        reasoning_lengths,
+        "text lengths",
+        text_lengths,
+    )
     print("real model chat completed; validating history, audit, surface and screenshot")
 
     entries = history()["entries"]
@@ -1046,6 +1227,15 @@ try:
     assert tool_entries, entries
     tool_entry = tool_entries[0]
     assert tool_entry.get("is_error") is False, tool_entry
+    assert isinstance(tool_entry.get("duration_ms"), int), tool_entry
+    assistant_reasonings = [
+        entry
+        for entry in entries
+        if entry.get("role") == "assistant" and (entry.get("reasoning") or "").strip()
+    ]
+    assert assistant_reasonings, "no real provider reasoning persisted in context history"
+    for entry in assistant_reasonings:
+        assert entry.get("reasoning") != entry.get("content"), entry
     tool_payload = json.loads(tool_entry["content"])
     assert tool_payload.get("ok") is True, tool_payload
     output = tool_payload.get("output") or {}
@@ -1058,6 +1248,15 @@ try:
         and not entry.get("tool_calls")
     )
     assert final_answer and "mock: completed" not in final_answer, final_answer
+    final_entry = next(
+        entry
+        for entry in reversed(entries)
+        if entry.get("role") == "assistant"
+        and (entry.get("content") or "").strip()
+        and not entry.get("tool_calls")
+    )
+    if (final_entry.get("reasoning") or "").strip():
+        assert final_entry.get("reasoning") != final_entry.get("content"), final_entry
     assert all(entry.get("preset") == "banana" for entry in entries), entries
 
     audit = call("/agent/tools", "audit", {"session_id": "banana-singleton", "limit": 100})
@@ -1113,6 +1312,55 @@ try:
     assert find_node(home_surface, "banana.composer.attach") is None
     assert find_node(home_surface, "banana.composer.plus") is None
     assert "local-magpie-placeholder" not in payload_text(home_surface)
+    final_messages = final_status.get("chat", {}).get("messages") or []
+    tool_message = next(
+        message
+        for message in final_messages
+        if message.get("role") == "assistant" and message.get("tool_calls")
+    )
+    assert any(
+        (message.get("reasoning") or "").strip()
+        for message in final_messages
+        if message.get("role") == "assistant"
+    ), "no reasoning on completed chat messages"
+    assert tool_message.get("text", "") == "", tool_message
+    tool_call_view = tool_message["tool_calls"][0]
+    assert tool_call_view.get("status") == "completed", tool_call_view
+    assert isinstance(tool_call_view.get("duration_ms"), int), tool_call_view
+    assert (tool_call_view.get("result") or "").strip(), tool_call_view
+    final_message = next(
+        message
+        for message in reversed(final_messages)
+        if message.get("role") == "assistant"
+        and (message.get("text") or "").strip()
+        and not message.get("tool_calls")
+    )
+    if (final_message.get("reasoning") or "").strip():
+        assert final_message.get("reasoning") != final_message.get("text"), final_message
+    home_nodes = list(walk_nodes(home_surface["contribution"]["root"]))
+    reasoning_markdowns = [
+        node
+        for node in home_nodes
+        if node.get("type") == "markdown" and (node.get("reasoning") or "").strip()
+    ]
+    assert len(reasoning_markdowns) >= 1, [
+        (node.get("id"), node.get("reasoning")) for node in home_nodes if node.get("type") == "markdown"
+    ]
+    assert any(
+        (node.get("text") or "").strip()
+        for node in home_nodes
+        if node.get("type") == "markdown"
+    )
+    surface_tool_cards = [
+        node for node in home_nodes if node.get("type") == "tool_call_card"
+    ]
+    assert any(
+        card.get("name") == "list"
+        and card.get("status") == "success"
+        and isinstance(card.get("duration_ms"), int)
+        and (card.get("detail") or "").strip()
+        for card in surface_tool_cards
+    ), surface_tool_cards
     saved_final_status = final_status
     final_status = saved_final_status
 

@@ -367,18 +367,28 @@ def wait_surface(predicate, timeout=10, desc="surface condition"):
 
 
 def bridge_action(node_id, action, value=None, include_value=False):
-    sync, surface = bridge_state()
-    payload = {
-        "bridge_id": sync["bridge_id"],
-        "owner": "agent-banana",
-        "surface_id": "banana.home",
-        "seq": surface["seq"],
-        "node_id": node_id,
-        "action": action,
-    }
-    if include_value:
-        payload["value"] = value
-    return call("/ui/bridge", "action", payload)
+    last = None
+    for _ in range(20):
+        sync, surface = bridge_state()
+        payload = {
+            "bridge_id": sync["bridge_id"],
+            "owner": "agent-banana",
+            "surface_id": "banana.home",
+            "seq": surface["seq"],
+            "node_id": node_id,
+            "action": action,
+        }
+        if include_value:
+            payload["value"] = value
+        try:
+            return call("/ui/bridge", "action", payload)
+        except AssertionError as error:
+            last = str(error)
+            if "STALE_SURFACE" in last or "STALE_BRIDGE" in last:
+                time.sleep(0.05)
+                continue
+            raise
+    raise AssertionError(f"bridge action kept failing: {last}")
 
 
 def status():
@@ -599,8 +609,12 @@ try:
     assert entries[3]["content"] == "mock: completed"
     assert all(e.get("preset") == "banana" for e in entries)
     _, surface_done = wait_surface(
-        lambda s: "hello from chat" in payload_text(s) and "mock: completed" in payload_text(s),
-        desc="surface showing first chat messages",
+        lambda s: "hello from chat" in payload_text(s)
+        and "mock: completed" in payload_text(s)
+        and str((find_node(s, "banana.chat.status_text") or {}).get("text", "")).startswith(
+            ("Completed", "Worked for")
+        ),
+        desc="surface showing first chat messages and completed status",
     )
     panel_input = find_node(surface_done, "banana.input")
     assert panel_input is not None and panel_input.get("value") in ("", None), panel_input

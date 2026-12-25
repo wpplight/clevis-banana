@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
-pub(super) const MODEL_STREAM_POLL_INTERVAL: Duration = Duration::from_millis(80);
+pub(super) const MODEL_STREAM_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ModelSelectionView {
@@ -30,6 +30,18 @@ pub(super) struct ModelUsageView {
     pub cache_write_tokens: u64,
     #[serde(default)]
     pub reasoning_tokens: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct ModelStreamToolCall {
+    #[serde(default)]
+    pub index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub arguments: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -66,6 +78,8 @@ pub(super) struct ModelStreamView {
     pub cache_hit_percent: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ModelStreamToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ChatErrorView>,
 }

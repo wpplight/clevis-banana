@@ -51,34 +51,164 @@ fn status_icon_and_tone(status: &str) -> (UiIcon, UiTone) {
     }
 }
 
-fn bubble_card_with_images(
+/// Text budget for the rendered message list. clevis-ui caps all text in a
+/// contribution at 64 KiB; keeping message text/reasoning/results within this
+/// budget leaves room for the surrounding chrome even with 30 long messages.
+const MAX_UI_TEXT_BUDGET: usize = 48 * 1024;
+
+fn compact_preview(text: &str, max_bytes: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_bytes(&collapsed, max_bytes)
+}
+
+fn tool_arguments_preview(arguments: &Value, max_bytes: usize) -> String {
+    match arguments {
+        Value::Null => "no arguments".into(),
+        Value::Object(map) if map.is_empty() => "no arguments".into(),
+        other => compact_preview(
+            &serde_json::to_string(other).unwrap_or_else(|_| "{}".into()),
+            max_bytes,
+        ),
+    }
+}
+
+fn take_budget(budget: &mut usize, max_cap: usize) -> usize {
+    let remaining = *budget;
+    if remaining < 16 {
+        return 0;
+    }
+    let allowed = remaining.min(max_cap);
+    *budget = remaining.saturating_sub(allowed);
+    allowed
+}
+
+fn tool_call_node(
+    id: String,
+    name: &str,
+    arguments_preview: &str,
+    status: UiToolStatus,
+    duration_ms: Option<u64>,
+    result: Option<&str>,
+    budget: &mut usize,
+) -> Option<UiNode> {
+    let name = if name.trim().is_empty() {
+        "tool"
+    } else {
+        name.trim()
+    };
+    let name_len = name.len().min(60);
+    if take_budget(budget, name_len) == 0 {
+        return None;
+    }
+    let summary_cap = take_budget(budget, arguments_preview.len().min(240));
+    if summary_cap == 0 {
+        return None;
+    }
+    let summary = if arguments_preview.trim().is_empty() {
+        "no arguments".to_string()
+    } else {
+        truncate_bytes(arguments_preview.trim(), summary_cap)
+    };
+    let detail = result
+        .map(|text| compact_preview(text, MAX_TOOL_RESULT_BYTES))
+        .filter(|text| !text.is_empty())
+        .and_then(|full| {
+            let cap = take_budget(budget, full.len().min(MAX_TOOL_RESULT_BYTES));
+            if cap == 0 {
+                None
+            } else {
+                Some(truncate_bytes(&full, cap))
+            }
+        });
+    Some(UiNode::ToolCallCard {
+        id,
+        name: truncate_bytes(name, 60),
+        summary,
+        status,
+        duration_ms: duration_ms.and_then(|ms| u32::try_from(ms).ok()),
+        detail,
+        action: None,
+        payload: None,
+    })
+}
+
+fn tool_call_status(status: &str, running: bool) -> UiToolStatus {
+    match status {
+        "completed" => UiToolStatus::Success,
+        "error" => UiToolStatus::Error,
+        _ if running => UiToolStatus::Running,
+        _ => UiToolStatus::Pending,
+    }
+}
+
+fn message_card_node(
     id: &str,
-    text: &str,
-    role: &str,
-    images: &[ChatImageView],
+    message: &ChatMessageView,
     max_width: u16,
     padding: u8,
-) -> UiNode {
-    let is_user = role == "user";
+    running: bool,
+    budget: &mut usize,
+) -> Option<UiNode> {
+    let is_user = message.role == "user";
     let mut children = Vec::new();
-    if !text.trim().is_empty() {
-        if is_user {
-            children.push(UiNode::Text {
-                id: format!("{id}.text"),
-                text: truncate_bytes(text, MAX_UI_MESSAGE_BYTES),
-                style: UiTextStyle::Body,
-            });
+    if is_user {
+        let text = message.text.trim();
+        if !text.is_empty() {
+            let cap = take_budget(budget, MAX_UI_MESSAGE_BYTES);
+            if cap > 0 {
+                children.push(UiNode::Text {
+                    id: format!("{id}.text"),
+                    text: truncate_bytes(text, cap),
+                    style: UiTextStyle::Body,
+                });
+            }
+        }
+    } else {
+        let text = message.text.trim();
+        let reasoning = message.reasoning.trim();
+        let text_cap = if text.is_empty() {
+            0
         } else {
+            take_budget(budget, MAX_UI_MESSAGE_BYTES)
+        };
+        let reasoning_cap = if reasoning.is_empty() {
+            0
+        } else {
+            take_budget(budget, MAX_UI_MESSAGE_BYTES)
+        };
+        if text_cap > 0 || reasoning_cap > 0 {
             children.push(UiNode::Markdown {
                 id: format!("{id}.markdown"),
-                text: truncate_bytes(text, MAX_UI_MESSAGE_BYTES),
+                text: if text_cap > 0 {
+                    truncate_bytes(text, text_cap)
+                } else {
+                    String::new()
+                },
                 compact: true,
-                reasoning: None,
+                reasoning: if reasoning_cap > 0 {
+                    Some(truncate_bytes(reasoning, reasoning_cap))
+                } else {
+                    None
+                },
                 reasoning_ms: None,
             });
         }
+        for (index, call) in message.tool_calls.iter().enumerate() {
+            let arguments = tool_arguments_preview(&call.arguments, 200);
+            if let Some(node) = tool_call_node(
+                format!("{id}.tool.{index}"),
+                &call.name,
+                &arguments,
+                tool_call_status(&call.status, running),
+                call.duration_ms,
+                call.result.as_deref(),
+                budget,
+            ) {
+                children.push(node);
+            }
+        }
     }
-    for (index, image) in images.iter().enumerate() {
+    for (index, image) in message.images.iter().enumerate() {
         if let Some(uri) = image.data_uri.as_deref() {
             children.push(UiNode::Image {
                 id: format!("{id}.image.{index}"),
@@ -99,14 +229,10 @@ fn bubble_card_with_images(
         }
     }
     if children.is_empty() {
-        children.push(UiNode::Text {
-            id: format!("{id}.text"),
-            text: truncate_bytes(text, MAX_UI_MESSAGE_BYTES),
-            style: UiTextStyle::Body,
-        });
+        return None;
     }
     if is_user {
-        UiNode::Card {
+        Some(UiNode::Card {
             id: id.into(),
             title: None,
             subtitle: None,
@@ -119,55 +245,136 @@ fn bubble_card_with_images(
             action: None,
             payload: None,
             children,
-        }
+        })
     } else {
         // Assistant replies render directly on the page background: no card
         // border, tinted fill or shadow, only a modest content inset.
-        UiNode::Pane {
+        Some(UiNode::Pane {
             id: id.into(),
             padding: Some(padding),
             padding_bottom: None,
             gap: Some(2),
             grow: false,
             children,
-        }
+        })
     }
+}
+
+fn stream_tool_calls_uncommitted(
+    messages: &[ChatMessageView],
+    stream: &model_ui::ModelStreamView,
+) -> Vec<model_ui::ModelStreamToolCall> {
+    let last_assistant = messages.iter().rev().find(|message| {
+        message.role == "assistant"
+            && (!message.text.trim().is_empty()
+                || !message.reasoning.trim().is_empty()
+                || !message.tool_calls.is_empty())
+    });
+    let Some(last_assistant) = last_assistant else {
+        return stream.tool_calls.clone();
+    };
+    stream
+        .tool_calls
+        .iter()
+        .filter(|call| {
+            let arguments = call.arguments.trim();
+            let parsed = serde_json::from_str::<Value>(arguments).ok();
+            let committed = last_assistant.tool_calls.iter().any(|known| {
+                let id_match = call
+                    .id
+                    .as_deref()
+                    .filter(|id| !id.is_empty())
+                    .map(|id| known.id == id)
+                    .unwrap_or(false);
+                let name_match = !call.name.is_empty() && known.name == call.name;
+                let args_match = arguments.is_empty()
+                    || parsed
+                        .as_ref()
+                        .map(|value| *value == known.arguments)
+                        .unwrap_or(true);
+                id_match || (name_match && args_match)
+            });
+            !committed
+        })
+        .cloned()
+        .collect()
+}
+
+fn stream_already_committed(
+    messages: &[ChatMessageView],
+    stream: &model_ui::ModelStreamView,
+) -> bool {
+    if stream.phase != "completed" {
+        return false;
+    }
+    let stream_text = stream.text.trim();
+    let stream_reasoning = stream.reasoning.trim();
+    if stream_text.is_empty() && stream_reasoning.is_empty() && stream.tool_calls.is_empty() {
+        return false;
+    }
+    let Some(last_assistant) = messages.iter().rev().find(|message| {
+        message.role == "assistant"
+            && (!message.text.trim().is_empty()
+                || !message.reasoning.trim().is_empty()
+                || !message.tool_calls.is_empty())
+    }) else {
+        return false;
+    };
+    if !stream_text.is_empty() && last_assistant.text.trim() != stream_text {
+        return false;
+    }
+    if !stream_reasoning.is_empty() && last_assistant.reasoning.trim() != stream_reasoning {
+        return false;
+    }
+    if !stream_tool_calls_uncommitted(messages, stream).is_empty() {
+        return false;
+    }
+    if stream_text.is_empty() && stream_reasoning.is_empty() {
+        return !last_assistant.tool_calls.is_empty();
+    }
+    true
 }
 
 fn streaming_bubble_card(
     id: &str,
     stream: &model_ui::ModelStreamView,
-    _max_width: u16,
+    messages: &[ChatMessageView],
     padding: u8,
 ) -> UiNode {
-    let has_reasoning = !stream.reasoning.trim().is_empty();
-    let text = if !stream.text.trim().is_empty() {
-        stream.text.clone()
-    } else if has_reasoning {
-        String::new()
-    } else {
-        String::new()
-    };
+    let text = stream.text.trim();
+    let reasoning = stream.reasoning.trim();
+    let stream_calls = stream_tool_calls_uncommitted(messages, stream);
     let mut children = Vec::new();
-    if has_reasoning {
+    if !text.is_empty() || !reasoning.is_empty() {
         children.push(UiNode::Markdown {
             id: format!("{id}.markdown"),
-            text: truncate_bytes(&text, MAX_UI_MESSAGE_BYTES),
+            text: truncate_bytes(text, MAX_UI_MESSAGE_BYTES),
             compact: true,
-            reasoning: Some(truncate_bytes(
-                stream.reasoning.trim(),
-                MAX_UI_MESSAGE_BYTES,
-            )),
-            reasoning_ms: stream.elapsed_ms.and_then(|ms| u32::try_from(ms).ok()),
-        });
-    } else {
-        children.push(UiNode::Markdown {
-            id: format!("{id}.markdown"),
-            text: truncate_bytes(&text, MAX_UI_MESSAGE_BYTES),
-            compact: true,
-            reasoning: None,
+            reasoning: if reasoning.is_empty() {
+                None
+            } else {
+                Some(truncate_bytes(reasoning, MAX_UI_MESSAGE_BYTES))
+            },
             reasoning_ms: None,
         });
+    }
+    for (index, call) in stream_calls.iter().enumerate() {
+        let arguments = match serde_json::from_str::<Value>(call.arguments.trim()) {
+            Ok(value) => tool_arguments_preview(&value, 200),
+            Err(_) => compact_preview(call.arguments.trim(), 200),
+        };
+        let mut budget = MAX_UI_MESSAGE_BYTES;
+        if let Some(node) = tool_call_node(
+            format!("{id}.tool.{index}"),
+            &call.name,
+            &arguments,
+            UiToolStatus::Running,
+            None,
+            None,
+            &mut budget,
+        ) {
+            children.push(node);
+        }
     }
     UiNode::Pane {
         id: id.into(),
@@ -185,23 +392,30 @@ fn message_cards(
     limit: usize,
     max_width: u16,
     padding: u8,
+    running: bool,
 ) -> Vec<UiNode> {
     let skip = messages.len().saturating_sub(limit);
-    messages
-        .iter()
-        .skip(skip)
-        .enumerate()
-        .map(|(index, message)| {
-            bubble_card_with_images(
-                &format!("{prefix}.{}", index + 1),
-                &message.text,
-                &message.role,
-                &message.images,
-                max_width,
-                padding,
-            )
-        })
-        .collect()
+    let displayed = messages.len().saturating_sub(skip);
+    let mut budget = MAX_UI_TEXT_BUDGET;
+    let mut nodes: Vec<UiNode> = Vec::new();
+    for position in (0..displayed).rev() {
+        if budget < 64 {
+            break;
+        }
+        let message = &messages[skip + position];
+        if let Some(node) = message_card_node(
+            &format!("{prefix}.{}", position + 1),
+            message,
+            max_width,
+            padding,
+            running,
+            &mut budget,
+        ) {
+            nodes.push(node);
+        }
+    }
+    nodes.reverse();
+    nodes
 }
 
 fn error_card(
@@ -1908,20 +2122,40 @@ pub(super) fn build_chat_contribution(ui: &UiState, bridge_error: Option<&str>) 
                 children: pending_children,
             });
         }
+        let running = matches!(chat.status.as_str(), "running" | "stopping");
         let mut message_nodes = message_cards(
             &chat.messages,
             "banana.chat.message",
             MAX_UI_MESSAGES,
             520,
             12,
+            running,
         );
-        if matches!(chat.status.as_str(), "running" | "stopping") {
+        if running {
+            message_nodes.push(UiNode::Row {
+                id: "banana.chat.working".into(),
+                gap: Some(2),
+                children: vec![
+                    UiNode::Spinner {
+                        id: "banana.chat.working.spinner".into(),
+                        size: Some(14),
+                    },
+                    UiNode::Text {
+                        id: "banana.chat.working.text".into(),
+                        text: "Working…".into(),
+                        style: UiTextStyle::Small,
+                    },
+                ],
+            });
             if let Some(stream) = &chat.model_stream {
-                if !stream.text.trim().is_empty() || !stream.reasoning.trim().is_empty() {
+                let has_stream_content = !stream.text.trim().is_empty()
+                    || !stream.reasoning.trim().is_empty()
+                    || !stream.tool_calls.is_empty();
+                if has_stream_content && !stream_already_committed(&chat.messages, stream) {
                     message_nodes.push(streaming_bubble_card(
                         "banana.chat.streaming",
                         stream,
-                        520,
+                        &chat.messages,
                         12,
                     ));
                 }
@@ -2111,13 +2345,45 @@ pub(super) fn build_agent_contribution(ui: &UiState, bridge_error: Option<&str>)
     let mut children = vec![banana_overlay];
     if ui.agent_expanded {
         let status = display_status(&banana_chat.status);
+        let overlay_running = matches!(banana_chat.status.as_str(), "running" | "stopping");
         let mut message_nodes = message_cards(
             &banana_chat.messages,
             "banana.agent.message",
             AGENT_OVERLAY_MESSAGES,
             280,
             10,
+            overlay_running,
         );
+        if overlay_running {
+            message_nodes.push(UiNode::Row {
+                id: "banana.agent.working".into(),
+                gap: Some(2),
+                children: vec![
+                    UiNode::Spinner {
+                        id: "banana.agent.working.spinner".into(),
+                        size: Some(12),
+                    },
+                    UiNode::Text {
+                        id: "banana.agent.working.text".into(),
+                        text: "Working…".into(),
+                        style: UiTextStyle::Small,
+                    },
+                ],
+            });
+            if let Some(stream) = &banana_chat.model_stream {
+                let has_stream_content = !stream.text.trim().is_empty()
+                    || !stream.reasoning.trim().is_empty()
+                    || !stream.tool_calls.is_empty();
+                if has_stream_content && !stream_already_committed(&banana_chat.messages, stream) {
+                    message_nodes.push(streaming_bubble_card(
+                        "banana.agent.streaming",
+                        stream,
+                        &banana_chat.messages,
+                        10,
+                    ));
+                }
+            }
+        }
         if message_nodes.is_empty() {
             message_nodes.push(UiNode::EmptyState {
                 id: "banana.agent.empty".into(),
